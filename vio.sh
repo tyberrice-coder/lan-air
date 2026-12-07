@@ -15,6 +15,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections import deque
 from contextlib import ExitStack, contextmanager
 
 import yaml
@@ -90,9 +91,11 @@ def prepare(folder):
     estimator = (config / "estimator_config.yaml").read_text()
     for key, value in {"relative_config_imu": '"imu.yaml"', "relative_config_imucam": '"cameras.yaml"',
                        "use_stereo": "true", "max_cameras": 2, "calib_cam_intrinsics": "false",
-                       "calib_cam_extrinsics": "false", "calib_cam_timeoffset": "false"}.items():
+                       "calib_cam_extrinsics": "false", "calib_cam_timeoffset": "false",
+                       "try_zupt": "true", "zupt_only_at_beginning": "true"}.items():
         estimator = set_scalar(estimator, key, value)
     (folder / "estimator.yaml").write_text(estimator)
+    print("已启用静止初始化，零速更新仅用于起步阶段。")
     imu_config = (config.parent / "rs_d455/kalibr_imu_chain.yaml").read_text()
     imu_config = set_scalar(imu_config, "rostopic", f'"{imu}"')
     imu_config = set_scalar(imu_config, "update_rate", round(by_topic[imu]["message_count"] / duration, 2))
@@ -195,5 +198,11 @@ try:
 except KeyboardInterrupt:
     raise SystemExit("回放已停止。")
 except (OSError, ValueError, KeyError, RuntimeError) as exc:
+    log_path = folder / "openvins.log"
+    if log_path.is_file():
+        with log_path.open(errors="replace") as stream:
+            recent = deque((line.rstrip() for line in stream if "[init" in line), maxlen=4)
+        if recent:
+            print("最近的初始化日志：", *recent, sep="\n")
     raise SystemExit(f"检查未完成：{exc}")
 PY
