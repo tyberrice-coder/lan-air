@@ -1,7 +1,215 @@
 #!/usr/bin/env bash
-# Record mapping inputs or replay stereo VIO for the measured D435i.
+# Check live stereo, record inputs or replay VIO using driver-reported D435i calibration.
 set -e
 source /opt/ros/humble/setup.bash
+if [[ ${1:-} == stereo ]]; then
+    if [[ $# != 1 ]]; then
+        echo "用法：bash ~/vio.sh stereo" >&2
+        exit 2
+    fi
+    exec /usr/bin/python3 -u - <<'STEREO'
+import time
+from bisect import bisect_left, bisect_right
+from collections import deque
+
+import numpy as np
+import rclpy
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image, Imu
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
+
+def stamp_ns(message):
+    stamp = message.header.stamp
+    return stamp.sec * 10**9 + stamp.nanosec
+
+
+def frame_array(message):
+    if message.encoding.lower() not in ("mono8", "8uc1"):
+        raise ValueError(f"不支持此红外编码：{message.encoding}")
+    if not message.width or not message.height or message.step < message.width:
+        raise ValueError("红外图像尺寸或行步长异常")
+    size = message.height * message.step
+    if len(message.data) < size:
+        raise ValueError("红外图像字节数少于 height × step")
+    rows = np.frombuffer(message.data, dtype=np.uint8, count=size).reshape(message.height, message.step)
+    return rows[:, :message.width]
+
+
+def mutual_matches(matcher, desc_left, desc_right):
+    if desc_left is None or desc_right is None or min(len(desc_left), len(desc_right)) < 2:
+        return []
+
+    def distinctive(source, target):
+        return {(m.queryIdx, m.trainIdx) for m, n in matcher.knnMatch(source, target, k=2)
+                if m.distance < 0.8 * n.distance}
+
+    forward = distinctive(desc_left, desc_right)
+    reverse = distinctive(desc_right, desc_left)
+    return [(left, right) for left, right in forward if (right, left) in reverse]
+
+
+def report_geometry(samples):
+    image_pairs = [(frame_array(l), frame_array(r)) for l, r in samples]
+    for left, right in image_pairs:
+        if left.shape != right.shape:
+            raise ValueError(f"左右图尺寸不同：{left.shape} 和 {right.shape}")
+    identical = sum(np.array_equal(l, r) for l, r in image_pairs)
+    print(f"几何抽查 {len(samples)} 对，左右像素完全相同 {identical}/{len(samples)} 对")
+    if cv2 is None:
+        raise SystemExit("像素和时间戳已检查；独立特征匹配需要 /usr/bin/python3 可导入 cv2（Ubuntu 包 python3-opencv）。")
+    cv2.setNumThreads(1)
+    detector = cv2.ORB_create(nfeatures=800)
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+    offsets, key_counts, match_counts = [], [], []
+    for left, right in image_pairs:
+        try:
+            kl, dl = detector.detectAndCompute(left, None)
+            kr, dr = detector.detectAndCompute(right, None)
+            matches = mutual_matches(matcher, dl, dr)
+        except cv2.error as exc:
+            raise ValueError(f"OpenCV 无法处理这对红外图：{exc}") from exc
+        key_counts.append((len(kl), len(kr)))
+        match_counts.append(len(matches))
+        for i, j in matches:
+            xl, yl = kl[i].pt
+            xr, yr = kr[j].pt
+            offsets.append((xl - xr, yl - yr))
+
+    print("每图 ORB 点数中位数（左、右）：", np.median(key_counts, axis=0).astype(int).tolist())
+    print("各对图的双向比率匹配数（几何筛选前）：", match_counts)
+    if not offsets:
+        print("没有足够的独特匹配可判断视差；可对准近处有纹理的静止物体再测。")
+        return
+    dx, dy = np.array(offsets).T
+    aligned = np.abs(dy) <= 2
+    disparities = dx[aligned]
+    positive = np.count_nonzero(disparities > 1)
+    negative = np.count_nonzero(disparities < -1)
+    near_zero = len(disparities) - positive - negative
+    print(f"全部 {len(dy)} 个匹配：|上下偏差| 中位数 {np.median(np.abs(dy)):.2f} px，"
+          f"上下偏差 ≤2 px 的有 {len(disparities)}/{len(dy)}")
+    print(f"上述同行匹配（左 x 减右 x）：正视差 {positive}，负视差 {negative}，"
+          f"近零 {near_zero}（±1 px）")
+    if len(disparities):
+        print(f"同行匹配的水平视差中位数 {np.median(disparities):.2f} px")
+    print("这些是独立 ORB 匹配的像素统计；匹配稀少时不足以判断标定。")
+
+
+def report_stream(label, stamps):
+    if not stamps:
+        print(f"{label}：0 条")
+        return
+    delta = np.diff(stamps)
+    forward = delta[delta > 0]
+    gap = f"{max(forward) * 1e-6:.1f} ms" if len(forward) else "无"
+    print(f"{label}：{len(stamps)} 条，首末时间戳(ns) {stamps[0]} → {stamps[-1]}，"
+          f"最大正间隔 {gap}，重复/倒退 {sum(delta == 0)}/{sum(delta < 0)}")
+
+
+def pair_headers(left, right, limit):
+    # Pick the smallest available separation first; each header can be used once.
+    right = sorted({s for s in right if s > 0})
+    candidates = []
+    for t in {s for s in left if s > 0}:
+        begin = bisect_left(right, t - limit)
+        end = bisect_right(right, t + limit)
+        candidates.extend((abs(t - other), t, other) for other in right[begin:end])
+    used_left, used_right, pairs = set(), set(), []
+    for _, l_stamp, r_stamp in sorted(candidates):
+        if l_stamp not in used_left and r_stamp not in used_right:
+            pairs.append((l_stamp, r_stamp))
+            used_left.add(l_stamp)
+            used_right.add(r_stamp)
+    return pairs
+
+
+def main():
+    limit = 8_000_000  # header tolerance for this 30 Hz D435i profile, nanoseconds
+    stamps = [[], []]
+    imu_stamps = []
+    recent = [deque(maxlen=6), deque(maxlen=6)]
+    sampled_stamps = [set(), set()]
+    samples = []
+    next_sample = 0.0
+    rclpy.init()
+    node = rclpy.create_node("d435i_live_stereo_check")
+
+    def on_image(side, message):
+        nonlocal next_sample
+        t = stamp_ns(message)
+        if not stamps[side]:
+            print(f"infra{side + 1}: {message.width}×{message.height}, "
+                  f"{message.encoding}, step={message.step}")
+        stamps[side].append(t)
+        now = time.monotonic()
+        if t <= 0 or t in sampled_stamps[side]:
+            return
+        recent[side].append((t, message))
+        other = recent[1 - side]
+        if now < next_sample or not other or len(samples) >= 10:
+            return
+        other_t, other_msg = min(other, key=lambda entry: abs(entry[0] - t))
+        if abs(t - other_t) <= limit:
+            pair = (message, other_msg) if side == 0 else (other_msg, message)
+            samples.append(pair)
+            sampled_stamps[side].add(t)
+            sampled_stamps[1 - side].add(other_t)
+            next_sample = now + 0.9
+            for queue in recent:
+                queue.clear()
+
+    try:
+        for side in (0, 1):
+            topic = f"/camera/camera/infra{side + 1}/image_rect_raw"
+            node.create_subscription(Image, topic, lambda m, i=side: on_image(i, m),
+                                     qos_profile_sensor_data)
+        node.create_subscription(Imu, "/camera/camera/imu",
+                                 lambda m: imu_stamps.append(stamp_ns(m)), qos_profile_sensor_data)
+        print("采集实时数据 10 秒。朝向约 1–2 米处有纹理的静止场景，保持相机平稳。")
+        deadline = time.monotonic() + 10
+        while rclpy.ok() and time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    report_stream("左图", stamps[0])
+    report_stream("右图", stamps[1])
+    report_stream("IMU", imu_stamps)
+    pairs = pair_headers(*stamps, limit)
+    print(f"按消息头时间差 ≤8 ms 唯一配对：{len(pairs)} 对；收到左/右 {len(stamps[0])}/{len(stamps[1])} 帧")
+    if not pairs:
+        raise SystemExit("未获得可配对的左右图像，请检查相机话题和时间戳。")
+    dt = np.array([abs(l - r) for l, r in pairs]) * 1e-6
+    print(f"左右图绝对时间差：中位数 {np.median(dt):.3f} ms，最大 {np.max(dt):.3f} ms")
+    times = sorted({s for s in imu_stamps if s > 0})
+    nearest = []
+    for left, _ in pairs:
+        if times and times[0] <= left <= times[-1]:
+            index = bisect_left(times, left)
+            nearest.append(min(abs(t - left) for t in times[max(0, index - 1):index + 1]))
+    if nearest:
+        print(f"IMU 时间范围覆盖 {len(nearest)}/{len(pairs)} 对图；左图至最近 IMU 消息头 "
+              f"时间差中位数 {np.median(nearest) * 1e-6:.3f} ms。该值仅比较时间戳。")
+    else:
+        print("IMU 时间范围未覆盖配对图像，请核对 IMU 发布和时钟。")
+    if not samples:
+        raise SystemExit("图像时间戳可配对，但到达间隔超出抽查缓存；未检查像素。")
+    report_geometry(samples)
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    raise SystemExit("实时检查已结束。")
+except ValueError as error:
+    raise SystemExit(f"检查未完成：{error}")
+STEREO
+fi
 if [[ ${1:-} == record ]]; then
     if [[ $# != 2 || ! $2 =~ ^[a-zA-Z0-9_-]+$ ]]; then
         echo "用法：bash ~/vio.sh record map01" >&2
@@ -49,6 +257,7 @@ out = home / "d435i_vio_runs"
 images = [f"/camera/camera/infra{i}/image_rect_raw" for i in (1, 2)]
 imu = "/camera/camera/imu"
 # Each translation is the IMU origin in that camera's optical frame (metres).
+# Driver-reported transforms can be SDK CAD defaults if device calibration is unavailable.
 # Both TF rotations printed as identity at eight decimal places.
 translations = [(0.00552000, -0.00510000, -0.01174000),
                 (-0.04464277, -0.00510000, -0.01174000)]
