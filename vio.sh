@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
-# Offline D435i stereo-inertial replay for the measured camera and d435i_test02.
+# Record mapping inputs or replay stereo VIO for the measured D435i.
 set -e
 source /opt/ros/humble/setup.bash
+if [[ ${1:-} == record ]]; then
+    if [[ $# != 2 || ! $2 =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        echo "用法：bash ~/vio.sh record map01" >&2
+        exit 2
+    fi
+    mkdir -p "$HOME/camera_bags"
+    dest="$HOME/camera_bags/$2"
+    if [[ -e "$dest" ]]; then
+        echo "目录已存在，请换一个录包名：$dest" >&2
+        exit 1
+    fi
+    echo "录到 $dest。用 Ctrl+C 结束录制。"
+    exec ros2 bag record -o "$dest" /camera/camera/{infra1,infra2,depth}/{image_rect_raw,camera_info} /camera/camera/imu /tf_static
+fi
+if (( $# > 1 )); then
+    echo "用法：bash ~/vio.sh [录包名]" >&2
+    exit 2
+fi
 source "$HOME/openvins_ws/install/setup.bash"
 export ROS_LOCALHOST_ONLY=1
-exec /usr/bin/python3 -u - <<'PY'
+exec /usr/bin/python3 -u - "$@" <<'PY'
 import csv
 import json
 import math
@@ -13,6 +31,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections import deque
@@ -24,7 +43,7 @@ import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped
 
 home = Path.home()
-bag = home / "camera_bags/d435i_test02"
+bag = home / "camera_bags" / (Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else "d435i_test02")
 inputs = home / "d435i_vio_inputs"
 out = home / "d435i_vio_runs"
 images = [f"/camera/camera/infra{i}/image_rect_raw" for i in (1, 2)]
@@ -43,6 +62,36 @@ def set_scalar(text, key, value):
     return updated
 
 
+def stereo_info(metadata, by_topic):
+    topics = [name.replace("image_rect_raw", "camera_info") for name in images]
+    if not all(by_topic.get(t, {}).get("message_count", 0) for t in topics):
+        if bag != home / "camera_bags/d435i_test02":
+            raise ValueError("新录包缺少左右 CameraInfo，无法核对本次录制的相机参数")
+        result = []
+        for side in ("left", "right"):
+            with (inputs / f"{side}.yaml").open() as f:
+                result.append(next(yaml.safe_load_all(f)))
+        return result
+
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import CameraInfo
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id=metadata["storage_identifier"]),
+                rosbag2_py.ConverterOptions("", ""))
+    reader.set_filter(rosbag2_py.StorageFilter(topics=topics))
+    result = {}
+    while len(result) < len(topics) and reader.has_next():
+        name, buffer, _ = reader.read_next()
+        if name not in result:
+            msg = deserialize_message(buffer, CameraInfo)
+            result[name] = {"width": msg.width, "height": msg.height, "p": list(msg.p)}
+    if len(result) != len(topics):
+        raise ValueError("无法从录包读出左右 CameraInfo")
+    return [result[t] for t in topics]
+
+
 def prepare(folder):
     metadata = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
     by_topic = {x["topic_metadata"]["name"]: x for x in metadata["topics_with_message_count"]}
@@ -57,13 +106,11 @@ def prepare(folder):
         raise ValueError("录包时长为零")
 
     cameras = "%YAML:1.0\n"
-    for i, side in enumerate(("left", "right")):
-        with (inputs / f"{side}.yaml").open() as f:
-            info = next(yaml.safe_load_all(f))
+    for i, info in enumerate(stereo_info(metadata, by_topic)):
         p = info["p"]
         intr = [p[0], p[5], p[2], p[6]]
         if (info["width"], info["height"]) != (848, 480) or not all(map(math.isfinite, intr)) or min(intr[:2]) <= 0:
-            raise ValueError(f"{side}.yaml 的分辨率或焦距与本次录包不符")
+            raise ValueError(f"{images[i]} 的分辨率或焦距与所用 D435i 配置不符")
         if i == 1:
             baseline = -p[3] / p[0]
             if not math.isclose(baseline, translations[0][0] - translations[1][0], abs_tol=0.00005):
@@ -191,6 +238,7 @@ def replay(folder):
 
 out.mkdir(exist_ok=True)
 folder = Path(tempfile.mkdtemp(prefix="run-", dir=out))
+print(f"回放录包 {bag}")
 print(f"本次结果目录 {folder}")
 try:
     prepare(folder)
