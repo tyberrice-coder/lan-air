@@ -40,18 +40,22 @@ check_nodes() {
 }
 
 cleanup() {
-    local groups=("${node_pids[@]}") pid running attempt
+    local groups=("${node_pids[@]}") pid running attempt signal
     trap - EXIT
     trap '' INT TERM HUP
     if [[ -n $probe_pid ]]; then groups+=("$probe_pid"); fi
-    for pid in "${groups[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
-    for ((attempt=0; attempt<40; attempt++)); do
-        running=no
-        for pid in "${groups[@]}"; do
-            if kill -0 -- "-$pid" 2>/dev/null; then running=yes; fi
+    echo '正在关闭本次建图，请等终端返回命令提示符。' >&2
+    # Humble's ros2 launch runs its normal shutdown handlers on SIGINT.
+    for signal in INT TERM; do
+        for pid in "${groups[@]}"; do kill -s "$signal" -- "-$pid" 2>/dev/null || true; done
+        for ((attempt=0; attempt<50; attempt++)); do
+            running=no
+            for pid in "${groups[@]}"; do
+                if kill -0 -- "-$pid" 2>/dev/null; then running=yes; break; fi
+            done
+            [[ $running == yes ]] || break 2
+            sleep .2
         done
-        [[ $running == yes ]] || break
-        sleep .2
     done
     for pid in "${groups[@]}"; do
         kill -KILL -- "-$pid" 2>/dev/null || true
@@ -96,11 +100,17 @@ start_mapping() {
     mkdir -p -m 700 "$state"
     exec 9>"$state/${ROS_DOMAIN_ID:-0}.lock"
     flock -n 9 || fail '这个 ROS 域已经有 handheld.sh 在建图。'
-    local nodes
-    nodes=$(ros2 node list 9>&-)
-    if grep -Eq '^/(camera/camera|ov_msckf/[^/]+|octomap_server)$' <<<"$nodes"; then
-        fail '当前 ROS 域已有相机、OpenVINS 或实时 OctoMap 节点。先保存并结束已有建图，再用 start 启动整组节点。'
-    fi
+    local nodes conflicts attempt
+    for attempt in 1 2; do
+        nodes=$(ros2 node list --no-daemon --spin-time 2 9>&-)
+        conflicts=$(grep -E '^/(camera/camera|ov_msckf/[^/]+|octomap_server)$' <<<"$nodes" || true)
+        [[ -n $conflicts ]] || break
+        if [[ $attempt == 2 ]]; then
+            printf '当前 ROS 域仍能发现以下节点：\n%s\n' "$conflicts" >&2
+            fail '请在对应的旧启动终端按 Ctrl+C，等返回命令提示符再执行 start。要保留仍在运行的地图，可先执行 save。'
+        fi
+        sleep 2
+    done
     mkdir -p "$HOME/.ros/handheld"
     log_dir=$(mktemp -d "$HOME/.ros/handheld/run-XXXXXXXX")
     echo "本次日志：$log_dir"
