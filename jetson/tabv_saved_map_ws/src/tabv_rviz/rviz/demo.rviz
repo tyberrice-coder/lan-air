@@ -1,0 +1,115 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Enabled: true
+  Global Options:
+    Background Color: 24; 32; 41
+    Fixed Frame: map
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Ground grid (0.25 m)
+      Enabled: true
+      Cell Size: 0.25
+      Plane Cell Count: 30
+      Color: 85; 99; 110
+      Alpha: 0.40
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Known planning map and goal
+      Enabled: true
+      Topic:
+        Value: /tabv/scene
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/RobotModel
+      Name: CAD robot and folding joints
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      Visual Enabled: true
+      Collision Enabled: false
+    - Class: rviz_default_plugins/Path
+      Name: Planned route (cyan)
+      Enabled: true
+      Topic:
+        Value: /planner/path
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      Color: 50; 202; 226
+      Alpha: 0.80
+      Line Style: Billboards
+      Line Width: 0.028
+      Pose Style: None
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: Integrated motion (orange)
+      Enabled: true
+      Topic:
+        Value: /tabv/trace
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      Color: 255; 156; 55
+      Alpha: 1
+      Line Style: Billboards
+      Line Width: 0.014
+      Offset: {X: 0, Y: 0, Z: 0.006}
+      Pose Style: None
+      Buffer Length: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Virtual depth returns
+      Enabled: true
+      Topic:
+        Value: /perception/points
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 2
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: FlatColor
+      Color: 116; 205; 144
+      Alpha: 0.78
+      Decay Time: 0
+    - Class: rviz_default_plugins/Marker
+      Name: Mode and actual joint angle
+      Enabled: true
+      Topic:
+        Value: /tabv/label
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 1
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/SetGoal
+      Topic: /goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Orbit
+      Distance: 5.7
+      Focal Point: {X: 1.5, Y: 0, Z: 0.35}
+      Pitch: 0.66
+      Yaw: 5.0
+      Target Frame: <Fixed Frame>
+  Value: true
+Window Geometry:
+  Width: 1250
+  Height: 800

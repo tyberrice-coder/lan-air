@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.stl binary
+*.npz binary
+*.bt binary

@@ -1,0 +1,78 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Enabled: true
+  Global Options:
+    Background Color: 24; 32; 41
+    Fixed Frame: global
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Saved occupied cells
+      Enabled: true
+      Topic:
+        Value: /tabv_saved_map/occupied_cells_vis_array
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+    - Class: rviz_default_plugins/Path
+      Name: TABV search (violet)
+      Enabled: true
+      Topic:
+        Value: /planner/global_path
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+      Line Style: Billboards
+      Line Width: 0.045
+      Color: 193; 140; 246
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: Timed trajectory (cyan)
+      Enabled: true
+      Topic:
+        Value: /planner/path
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+      Line Style: Billboards
+      Line Width: 0.027
+      Color: 64; 221; 230
+      Offset: {X: 0, Y: 0, Z: 0.015}
+      Buffer Length: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Start, goal and planned modes
+      Enabled: true
+      Topic:
+        Value: /planner/selections
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/PublishPoint
+      Topic: /planner/floor_point
+      Single click: true
+    - Class: rviz_default_plugins/SetInitialPose
+      Topic: /initialpose
+    - Class: rviz_default_plugins/SetGoal
+      Topic: /goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Top down
+      Scale: 100
+      Angle: 0
+      X: 0
+      Y: 0
+      Target Frame: <Fixed Frame>
+  Value: true
+Window Geometry:
+  Width: 1200
+  Height: 800

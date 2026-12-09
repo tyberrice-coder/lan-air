@@ -1,0 +1,222 @@
+<?xml version="1.0"?>
+<robot name="robot">
+  <link name="base">
+    <inertial>
+      <origin xyz="0.01742507 0.0001503 -0.02290402" rpy="0 0 0"/>
+      <mass value="0.40158565"/>
+      <inertia ixx="0.00065206" ixy="0.00000102" ixz="-0.0000019" iyy="0.00347117" iyz="-0.00000312" izz="0.00391833"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/base_collision.stl"/></geometry>
+      <material name="base_color"><color rgba="0.79215686 0.81960784 0.93333333 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/base_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.13623324 -0.06539957 -0.00518438" rpy="0 0 0"/>
+      <mass value="0.11655742"/>
+      <inertia ixx="0.00005811" ixy="0.00002541" ixz="0.00001566" iyy="0.0017755" iyz="-0.00000451" izz="0.00182165"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link1_collision.stl"/></geometry>
+      <material name="link1_color"><color rgba="0.7 0.7 0.75 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link1_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link2">
+    <inertial>
+      <origin xyz="0.13623324 0.06552586 -0.00321605" rpy="0 0 0"/>
+      <mass value="0.11655742"/>
+      <inertia ixx="0.00005811" ixy="-0.00002721" ixz="-0.00001229" iyy="0.00177511" iyz="0.00000149" izz="0.00182204"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link2_collision.stl"/></geometry>
+      <material name="link2_color"><color rgba="0.7 0.7 0.75 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link2_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link3">
+    <inertial>
+      <origin xyz="-0.03753194 -0.018 -0.00548447" rpy="0 0 0"/>
+      <mass value="0.02161545"/>
+      <inertia ixx="0.00006151" ixy="0" ixz="-6.4e-7" iyy="0.00000981" iyz="0" izz="0.00007076"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link3_collision.stl"/></geometry>
+      <material name="link3_color"><color rgba="0.79215686 0.81960784 0.93333333 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link3_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link4">
+    <inertial>
+      <origin xyz="-0.00003914 0 -0.01082239" rpy="0 0 0"/>
+      <mass value="0.00703711"/>
+      <inertia ixx="4.6e-7" ixy="0" ixz="0" iyy="4.6e-7" iyz="0" izz="5.9e-7"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link4_collision.stl"/></geometry>
+      <material name="link4_color"><color rgba="0.7 0.7 0.75 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link4_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.00003914 0 -0.01082239" rpy="0 0 0"/>
+      <mass value="0.00703711"/>
+      <inertia ixx="4.6e-7" ixy="0" ixz="0" iyy="4.6e-7" iyz="0" izz="5.9e-7"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link5_collision.stl"/></geometry>
+      <material name="link5_color"><color rgba="0.7 0.7 0.75 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link5_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link6">
+    <inertial>
+      <origin xyz="0 0 -0.00421913" rpy="0 0 0"/>
+      <mass value="0.00281867"/>
+      <inertia ixx="0.00000424" ixy="0" ixz="0" iyy="0.00000424" iyz="0" izz="0.00000846"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link6_collision.stl"/></geometry>
+      <material name="link6_color"><color rgba="0.15686275 0 0.98823529 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link6_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link7">
+    <inertial>
+      <origin xyz="0 0 -0.00421913" rpy="0 0 0"/>
+      <mass value="0.00281867"/>
+      <inertia ixx="0.00000424" ixy="0" ixz="0" iyy="0.00000424" iyz="0" izz="0.00000846"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link7_collision.stl"/></geometry>
+      <material name="link7_color"><color rgba="0.25098039 0.29803922 1 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link7_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link8">
+    <inertial>
+      <origin xyz="-0.00001006 0 -0.00278085" rpy="0 0 0"/>
+      <mass value="0.00281867"/>
+      <inertia ixx="0.00000424" ixy="0" ixz="2e-8" iyy="0.00000424" iyz="0" izz="0.00000846"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link8_collision.stl"/></geometry>
+      <material name="link8_color"><color rgba="0.15686275 0 0.98823529 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link8_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <link name="link9">
+    <inertial>
+      <origin xyz="-0.00001526 0 -0.0042191" rpy="0 0 0"/>
+      <mass value="0.00281867"/>
+      <inertia ixx="0.00000424" ixy="0" ixz="2e-8" iyy="0.00000424" iyz="0" izz="0.00000846"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link9_collision.stl"/></geometry>
+      <material name="link9_color"><color rgba="0.25098039 0.29803922 1 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://tabv_rviz/meshes/link9_collision.stl"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint1" type="revolute">
+    <parent link="base"/>
+    <child link="link1"/>
+    <origin xyz="-0.148 -0.09899981 -0.03018173" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.04719755" upper="2.0943951" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint2" type="revolute">
+    <parent link="base"/>
+    <child link="link2"/>
+    <origin xyz="-0.148 0.09897227 -0.02777851" rpy="0 0 0"/>
+    <axis xyz="-1 0 0"/>
+    <limit lower="-1.04719755" upper="2.0943951" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint3" type="revolute">
+    <parent link="base"/>
+    <child link="link3"/>
+    <origin xyz="0 0.0175 0.0145" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.08726646" upper="3.14159265" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint4" type="fixed">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="-0.07003571 0.07175 -0.00974679" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint5" type="fixed">
+    <parent link="link3"/>
+    <child link="link5"/>
+    <origin xyz="-0.07003571 -0.10775 -0.00974679" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint6" type="revolute">
+    <parent link="base"/>
+    <child link="link6"/>
+    <origin xyz="0.07 0.08975 -0.0166" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint7" type="revolute">
+    <parent link="base"/>
+    <child link="link7"/>
+    <origin xyz="0.07 -0.08975 -0.0166" rpy="0 0 0"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint8" type="revolute">
+    <parent link="link5"/>
+    <child link="link8"/>
+    <origin xyz="-0.00006726 0 -0.01859988" rpy="0 0 0"/>
+    <axis xyz="0.00361629 0 0.99999346"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="3"/>
+  </joint>
+  <joint name="joint9" type="revolute">
+    <parent link="link4"/>
+    <child link="link9"/>
+    <origin xyz="-0.00006726 0 -0.01859988" rpy="0 0 0"/>
+    <axis xyz="-0.00361629 0 -0.99999346"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="3"/>
+  </joint>
+</robot>

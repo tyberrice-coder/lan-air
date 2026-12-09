@@ -1,0 +1,17 @@
+This workspace adapts algorithms from ZJU-FAST-Lab/Terrestrial-Aerial-Navigation
+(https://github.com/ZJU-FAST-Lab/Terrestrial-Aerial-Navigation), local source
+commit b95ee3169b606ead6246dde092a836918ef3ef2b. The repository root includes
+the GNU General Public License version 3, reproduced in GPL-3.0.txt.
+
+The kinodynamic search and B-spline source files credit Boyu Zhou, Aerial
+Robotics Group, Hong Kong University of Science and Technology (2019).
+They state LGPL version 3 or later and identify the upstream Fast-Planner
+project (https://github.com/HKUST-Aerial-Robotics/Fast-Planner). Their ported
+algorithm modules, tabv_search.py and tabv_bspline.py, retain that notice.
+See LGPL-3.0.txt together with GPL-3.0.txt. TABV-specific methods are from
+Ruibin Zhang et al., "Autonomous and Adaptive Navigation for Terrestrial-Aerial
+Bimodal Vehicles", IEEE Robotics and Automation Letters, 7(2), 3008–3015, 2022.
+
+The shipped XYZ data is a capture of the user's local TABV map generator.
+Robot CAD meshes and robot.urdf are user-supplied assets from robot_urdf.zip.
+No additional license for those CAD assets is asserted here.
