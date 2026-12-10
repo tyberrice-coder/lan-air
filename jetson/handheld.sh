@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Jetson / ROS 2 Humble. Command lines from D435i手持建图命令.txt.
 set -e
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+session_tool="$script_dir/handheld_session.py"
 
 usage() {
-    echo '用法：bash handheld.sh start | save | view 地图.bt'
+    echo '用法：bash handheld.sh start | stop | save | view 地图.bt'
+    echo '扫描时在本终端按 s 保存并继续，Ctrl+C 保存并结束，q 直接结束。'
 }
 
 fail() { echo "错误：$*" >&2; exit 1; }
@@ -19,12 +22,11 @@ start_vio() {
     exec ros2 launch ov_msckf subscribe.launch.py config_path:="$PWD/estimator.yaml" rviz_enable:=true
 }
 
-# Bash job control gives each background command its own process group, including
-# any nodes started by ros2 launch. Close the lock descriptor in every child.
+# The tag is inherited by ROS launch descendants, even in another process group.
 start_node() {
     local name=$1
     shift
-    "$@" 9>&- </dev/null >"$log_dir/$name.log" 2>&1 &
+    HANDHELD_RUN_TOKEN="$run_token" "$@" 9>&- </dev/null >"$log_dir/$name.log" 2>&1 &
     node_pids+=("$!")
     node_names+=("$name")
 }
@@ -40,27 +42,68 @@ check_nodes() {
 }
 
 cleanup() {
-    local groups=("${node_pids[@]}") pid running attempt signal
+    local rc=$?
     trap - EXIT
-    trap '' INT TERM HUP
-    if [[ -n $probe_pid ]]; then groups+=("$probe_pid"); fi
+    trap '' INT TERM HUP USR1
+    if [[ -z $run_token ]]; then exit "$rc"; fi
     echo '正在关闭本次建图，请等终端返回命令提示符。' >&2
-    # Humble's ros2 launch runs its normal shutdown handlers on SIGINT.
-    for signal in INT TERM; do
-        for pid in "${groups[@]}"; do kill -s "$signal" -- "-$pid" 2>/dev/null || true; done
-        for ((attempt=0; attempt<50; attempt++)); do
-            running=no
-            for pid in "${groups[@]}"; do
-                if kill -0 -- "-$pid" 2>/dev/null; then running=yes; break; fi
-            done
-            [[ $running == yes ]] || break 2
-            sleep .2
-        done
+    if /usr/bin/python3 "$session_tool" finish "$session_file" "$run_token" 9>&-; then
+        echo '本次建图已停止。' >&2
+    else
+        echo '清理没有完成；可回到提示符运行 bash ~/lan-air/jetson/handheld.sh stop 重试。' >&2
+        rc=1
+    fi
+    exit "$rc"
+}
+
+read_control() {
+    local key=''
+    if [[ -t 0 ]]; then
+        IFS= read -r -s -n 1 -t 1 key || true
+        case "$key" in
+            q|Q) request=stop ;;
+            s|S) if [[ $1 == idle && -z $request ]]; then request=save; fi ;;
+        esac
+    else
+        sleep 1 || true
+    fi
+}
+
+# Keep the terminal with the supervisor while the saver writes its snapshot.
+snapshot() {
+    local saver
+    HANDHELD_RUN_TOKEN="$run_token" bash "$script_dir/handheld.sh" save 9>&- </dev/null &
+    saver=$!
+    while kill -0 "$saver" 2>/dev/null; do
+        if [[ $request == stop ]]; then exit 0; fi
+        read_control saving
     done
-    for pid in "${groups[@]}"; do
-        kill -KILL -- "-$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
-    done
+    wait "$saver"
+}
+
+poll_control() {
+    local action
+    if [[ -z $request ]]; then read_control idle; fi
+    action=$request
+    case "$action" in
+        stop) exit 0 ;;
+        save|finish)
+            if [[ $action == save ]]; then request=''; fi
+            if (( ! map_started )); then
+                if [[ $action == finish ]]; then exit 0; fi
+                echo 'OctoMap 尚未启动；请等到可以扫描后再保存。'
+            elif snapshot; then
+                echo '地图已保存，完整路径见上方。'
+                if [[ $request == finish || $request == stop ]]; then exit 0; fi
+            else
+                if [[ $request == stop ]]; then exit 0; fi
+                if [[ ! -t 0 ]]; then fail '本次保存失败。'; fi
+                request=''
+                echo '本次保存失败，建图仍在运行。按 s 重试保存，或按 q 直接停止。' >&2
+            fi
+            ;;
+    esac
+    return 0
 }
 
 wait_header() {
@@ -73,7 +116,7 @@ wait_header() {
             echo 'OpenVINS 初始化成功，继续静置约 15 秒。'
         fi
         if [[ -z $probe_pid ]]; then
-            ros2 topic echo "$topic" --field header --once --qos-profile sensor_data 9>&- >"$file" 2>&1 &
+            HANDHELD_RUN_TOKEN="$run_token" ros2 topic echo "$topic" --field header --once --qos-profile sensor_data 9>&- >"$file" 2>&1 &
             probe_pid=$!
         elif ! kill -0 "$probe_pid" 2>/dev/null; then
             if wait "$probe_pid" && grep -q 'frame_id:' "$file"; then
@@ -87,27 +130,50 @@ wait_header() {
             # Discovery can briefly return no topic type before the driver starts.
             probe_pid=''
         fi
-        sleep 1
+        poll_control
     done
     fail "等待 $topic 超时。请检查 $log_dir 的日志；如果 IMU 没有数据，可在脚本退出后重新插拔相机再启动。"
 }
 
+list_conflicts() {
+    local nodes
+    nodes=$(ros2 node list --no-daemon --spin-time 2 9>&-) || return $?
+    grep -E '^/(camera/camera|ov_msckf/[^/]+|octomap_server)$' <<<"$nodes" || true
+}
+
+stop_mapping() {
+    /usr/bin/python3 "$session_tool" stop "$session_file" || return $?
+    local conflicts
+    conflicts=$(list_conflicts) || return $?
+    if [[ -n $conflicts ]]; then
+        printf '此 ROS 域仍能发现以下节点：\n%s\n' "$conflicts" >&2
+        fail '请核对是否由另一个终端或设备启动，并回到它的启动终端按 Ctrl+C。'
+    fi
+    echo '本次停止处理已完成；ROS 域内未发现实时相机、OpenVINS 或 OctoMap 节点。'
+}
+
 start_mapping() {
-    source /opt/ros/humble/setup.bash
     [[ -r "$HOME/openvins_ws/install/setup.bash" ]] || fail '找不到 OpenVINS 工作区。'
     [[ -r "$HOME/d435i_vio_runs/run-axwlfc2n/estimator.yaml" ]] || fail '找不到之前实测的 estimator.yaml。'
-    local state="${XDG_RUNTIME_DIR:-/tmp}/d435i-handheld-$UID"
+    [[ -r $session_tool ]] || fail '请在 Jetson 的 lan-air 仓库拉取完整更新后重试。'
+    local state="${session_file%/*}"
     mkdir -p -m 700 "$state"
-    exec 9>"$state/${ROS_DOMAIN_ID:-0}.lock"
+    exec 9>"${session_file%.session}.lock"
     flock -n 9 || fail '这个 ROS 域已经有 handheld.sh 在建图。'
-    local nodes conflicts attempt
+    node_pids=() node_names=() probe_pid='' initialized_at='' request='' map_started=0 run_token=''
+    trap cleanup EXIT
+    trap '[[ $request == stop ]] || request=finish' INT
+    trap 'request=stop' USR1
+    trap 'exit 143' TERM HUP
+    run_token=$(/usr/bin/python3 "$session_tool" begin "$session_file" "$$" 9>&-)
+    local conflicts attempt
     for attempt in 1 2; do
-        nodes=$(ros2 node list --no-daemon --spin-time 2 9>&-)
-        conflicts=$(grep -E '^/(camera/camera|ov_msckf/[^/]+|octomap_server)$' <<<"$nodes" || true)
+        conflicts=$(list_conflicts)
+        if [[ -n $request ]]; then exit 0; fi
         [[ -n $conflicts ]] || break
         if [[ $attempt == 2 ]]; then
             printf '当前 ROS 域仍能发现以下节点：\n%s\n' "$conflicts" >&2
-            fail '请在对应的旧启动终端按 Ctrl+C，等返回命令提示符再执行 start。要保留仍在运行的地图，可先执行 save。'
+            fail '要保留现有地图可先执行 save；用 handheld.sh stop 清理旧脚本的节点，手动启动的节点请回其终端结束。'
         fi
         sleep 2
     done
@@ -115,10 +181,7 @@ start_mapping() {
     log_dir=$(mktemp -d "$HOME/.ros/handheld/run-XXXXXXXX")
     echo "本次日志：$log_dir"
     echo '把相机放稳并对准约 1 米外有纹理的静止场景。'
-    node_pids=() node_names=() probe_pid='' initialized_at=''
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM HUP
+    echo '初始化期间按 q 或 Ctrl+C 可结束本次启动。'
     set -m
     start_node camera start_camera
     wait_header imu /camera/camera/imu 90
@@ -128,15 +191,16 @@ start_mapping() {
         initialized_at=$SECONDS
         echo '已收到初始化后的 VIO 位姿，继续静置 15 秒。'
     fi
-    while (( SECONDS - initialized_at < 15 )); do check_nodes; sleep 1; done
+    while (( SECONDS - initialized_at < 15 )); do check_nodes; poll_control; done
 
     start_node tf ros2 run tf2_ros static_transform_publisher -0.00552 0.00510 0.01174 0.5 -0.5 0.5 0.5 imu camera_link
     start_node points ros2 run depth_image_proc point_cloud_xyz_node --ros-args -r __ns:=/camera/camera/depth -r image_rect:=image_rect_raw
     wait_header points /camera/camera/depth/points 60 camera_depth_optical_frame
     start_node octomap ros2 run octomap_server octomap_server_node --ros-args -p frame_id:=global -p base_frame_id:=camera_link -p resolution:=0.10 -p sensor_model.max_range:=3.0 -r cloud_in:=/camera/camera/depth/points
+    map_started=1
     echo '现在可以缓慢手持扫描。RViz 的 Fixed Frame 设为 global，添加 /occupied_cells_vis_array 的 MarkerArray。'
-    echo '保持本终端运行，看到体素后在另一个终端执行 bash handheld.sh save。确认文件保存成功后，在这里按 Ctrl+C 结束。'
-    while true; do check_nodes; sleep 1; done
+    echo '本终端操作（不用回车）：s 保存并继续；Ctrl+C 保存并结束；q 直接停止，不再保存。'
+    while true; do check_nodes; poll_control; done
 }
 
 save_map() (
@@ -177,8 +241,13 @@ PY
     printf '%s\n' "$mapfile"
 )
 
+if [[ ${1:-} == start || ${1:-} == stop ]]; then
+    source /opt/ros/humble/setup.bash
+    session_file="${XDG_RUNTIME_DIR:-/tmp}/d435i-handheld-$UID/${ROS_DOMAIN_ID:-0}.session"
+fi
 case ${1:-} in
     start) [[ $# == 1 ]] || fail 'start 没有额外参数。'; start_mapping ;;
+    stop)  [[ $# == 1 ]] || fail 'stop 没有额外参数。'; stop_mapping ;;
     save)  [[ $# == 1 ]] || fail 'save 没有额外参数。'; save_map ;;
     view)
         [[ $# == 2 && -s $2 ]] || fail '请提供已保存的 .bt 文件路径。'

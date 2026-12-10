@@ -28,7 +28,7 @@ colcon build --symlink-install --packages-select tabv_rviz
 
 规划器使用 NumPy、SciPy 和 NLopt。缺少这些依赖时运行 `sudo apt install python3-numpy python3-scipy python3-nlopt`。
 
-## 终端一　启动建图
+## 在一个终端建图、保存和停止
 
 从相机驱动和建图节点都已退出的状态启动。把相机放在平稳处，正对带纹理的静止物体，运行
 
@@ -38,19 +38,29 @@ bash ~/lan-air/jetson/handheld.sh start
 
 从 OpenVINS 显示 `successful initialization` 开始，按本机实测再静置约 15 秒。保持终端运行，等待脚本提示可以扫描。在原 RViz 使用固定坐标系 `global`，用 **Add → By topic → /occupied_cells_vis_array → MarkerArray** 显示体素。扫描起终点、通道和需要规划的障碍物，注意扫到地面及障碍物两侧。
 
-## 终端二　保存地图并启动规划器
+需要操作时先点击运行脚本的终端。看到可以扫描的提示后，使用以下按键，不用按回车。
 
-建图进程保持运行，在第二个终端保存。第一条命令将刚保存的地图绝对路径放到当前终端的 `mapfile` 变量。
+| 按键 | 作用 |
+| --- | --- |
+| `s` | 保存一份地图，打印完整路径和大小，然后继续建图。 |
+| `Ctrl+C` | 先保存当前地图，成功后关闭本次建图的全部节点，返回命令提示符。 |
+| `q` | 直接结束本次建图。发生漂移时可用，之前按 `s` 保存的文件仍可使用。 |
+
+OctoMap 启动前，按 `Ctrl+C` 或 `q` 会直接结束。在交互终端保存失败（例如还没有占用体素）时，脚本会提示继续扫描后按 `s` 重试，或按 `q` 退出。地图保存在 `~/room-时间戳.bt`。
+
+若原终端已退出但建图节点还有残留，可在命令提示符运行以下命令。它停止当前 ROS 域内可确认属于该脚本的进程。手动启动或另一台机器上的节点需要在各自的启动终端结束。
 
 ```bash
-mapfile=$(bash ~/lan-air/jetson/handheld.sh save)
-ls -lh "$mapfile"
+bash ~/lan-air/jetson/handheld.sh stop
 ```
 
-确认保存成功后可回到终端一按 Ctrl+C 结束建图。在终端二继续
+## 用保存的地图规划
+
+建图结束后，同一终端输入以下命令。第二行会提示输入地图路径，把刚才保存时打印的完整路径填进去。
 
 ```bash
 source ~/lan-air/jetson/tabv_saved_map_ws/install/setup.bash
+read -r -p '地图完整路径：' mapfile
 ros2 launch tabv_rviz saved_map.launch.py map_file:="$mapfile"
 ```
 
