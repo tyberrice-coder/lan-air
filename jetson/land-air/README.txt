@@ -1,4 +1,6 @@
 land-air  |  Jetson 纯地面自主规划与履带接口
+当前无相机、无额外遥控通道的 FOLD2 测试请直接使用同目录 FOLD.txt。
+本文旧版 USB 协议、拨杆授权、usb-probe 和 LAB1 台架说明均不适用 FOLD2。
 通信方式  Jetson USB 主机口 → 数据线 → 飞控 Type-C。USB CDC + MAVLink 2，原飞特串口保持独立。
 适用环境  Ubuntu 22.04 / ROS 2 Humble / Jetson / D435i / OpenVINS / MT06-CH11 定制 PX4
 

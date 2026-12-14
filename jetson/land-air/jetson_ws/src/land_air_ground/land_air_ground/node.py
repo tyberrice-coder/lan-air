@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 import math
+import os
 import time
 
 from geometry_msgs.msg import PoseStamped, TransformStamped, Vector3Stamped
@@ -48,10 +49,7 @@ class GroundNode(Node):
         if mode in ('usb', 'px4') and (not config.calibrated or self.get_parameter('use_sim_time').value):
             raise ValueError('PX4 mode requires measured calibration and a real system clock')
         self.bridge = GroundBridge(self) if mode == 'px4' else None
-        if mode == 'usb':
-            from .usb_mavlink import UsbBridge
-            self.bridge = UsbBridge.open()
-            self.create_timer(.01, self.bridge.poll, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self.fold_usb = mode == 'usb' and os.getenv('LAND_FOLD_USB') == '1'
         self.state = ''
         self.active = False
         self.alignment = self.tracker = self.base = None
@@ -89,10 +87,21 @@ class GroundNode(Node):
             self.create_subscription(PoseStamped, '/land_air/align', self.align, 1)
             self.create_subscription(PoseStamped, '/goal_pose', self.goal, 1)
             self.publish_map()
-        self.create_service(Trigger, '/land_air/start', self.start)
         self.create_service(Trigger, '/land_air/stop', self.stop)
         self.report('IDLE: waiting for sensor data')
         self.create_timer(.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        if mode == 'usb':
+            from .usb_mavlink import FoldDriveBridge, UsbBridge
+            self.bridge = (FoldDriveBridge if self.fold_usb else UsbBridge).open()
+            try:
+                self.create_timer(.01, self.bridge.poll, clock=Clock(clock_type=ClockType.STEADY_TIME))
+                if self.fold_usb:
+                    self.bridge.authorize()
+                    self.get_logger().info('LAV2 已收到禁用零速 ACK，等待规划和独立 start')
+            except BaseException:
+                self.bridge.close()
+                raise
+        self.create_service(Trigger, '/land_air/start', self.start)
 
     def usb_status(self):
         message = self.bridge.reason
@@ -339,6 +348,10 @@ class GroundNode(Node):
 
     def stop(self, request, response):
         self.cancel('STOP: operator')
+        if self.fold_usb and (self.bridge.error or self.bridge.phase != 'finished'):
+            response.success = False
+            response.message = '已清空路线，飞控停止未确认，请检查履带。' + self.bridge.reason
+            return response
         response.success, response.message = True, 'Route cleared, output disabled'
         return response
 
@@ -354,6 +367,8 @@ class GroundNode(Node):
     def cancel(self, reason, lose_alignment=False):
         self.active = False
         self.tracker = None
+        if self.fold_usb and reason.startswith(('STOP:', 'FAULT:', 'ARRIVED')):
+            self.bridge.finish()
         self.output(0., 0., False)
         empty = Path()
         empty.header.frame_id = self.frame
