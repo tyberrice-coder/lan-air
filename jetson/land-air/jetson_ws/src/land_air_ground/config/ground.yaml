@@ -1,0 +1,24 @@
+# 下面是试算值。实测前保持 calibrated 为 false，仅允许 shadow。
+calibrated: false
+# 在车体中心坐标中量 camera_link 的 xyz 和绕 xyz 的 roll/pitch/yaw（度）。
+# 车体原点在两履带接地面中心，x 前 y 左 z 上，角度使用 ROS 固定轴顺序。
+camera_xyz_m: [0.0, 0.0, 0.20]
+camera_rpy_deg: [0.0, 0.0, 0.0]
+# 与当前地面构型匹配的外接圆半径、离地总高度和安全余量
+radius_m: 0.30
+height_m: 0.35
+margin_m: 0.08
+track_width_m: 0.30
+# 下面数值需按地面低速实测修订。单侧命令绝对上限为 0.30 m/s。
+max_track_mps: 0.12
+max_yaw_rps: 0.45
+stop_clearance_m: 0.35
+waypoint_tol_m: 0.06
+yaw_tol_deg: 6.0
+max_deviation_m: 0.16
+max_tilt_deg: 12.0
+max_sigma_m: 0.18
+pose_timeout_s: 0.30
+visual_timeout_s: 0.40
+depth_timeout_s: 0.35
+max_cells: 1000000

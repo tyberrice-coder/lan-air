@@ -1,0 +1,54 @@
+# land-air 地面联调
+
+Jetson 通过 USB 数据线连接飞控的 Type-C 口。D435i 接 Jetson 的另一个 USB 3 口。飞特舵机板仍接飞控。先验证通信和免建图定位，前两步保留原 CH11 固件，断开旋翼、履带和机构动力。
+
+## 1. 更新工程，检查飞控心跳
+
+已有仓库的 Jetson 执行以下命令。首次下载时用 `git clone https://github.com/tyberrice-coder/lan-air.git ~/lan-air` 代替第一行。
+
+```bash
+git -C ~/lan-air pull --ff-only
+cd ~/lan-air/jetson/land-air
+sudo apt install python3-pip python3-serial python3-lxml
+/usr/bin/python3 -m pip install --user pymavlink==2.4.50
+bash land.sh usb
+```
+
+先关闭占用该串口的 QGroundControl、MAVROS 等程序。看到 `PX4 HEARTBEAT OK` 后记录 sysid 和 MAVLink 版本。此命令只发伴随计算机心跳，不解锁、不切模式。后续专用协议需要 MAVLink 2。
+
+若未自动找到设备，用 `ls -l /dev/serial/by-id/` 确认对应串口。仅当它确实是 ttyACM0 时，执行 `bash land.sh usb /dev/ttyACM0`。权限、系统号、相机文件及参数见[详细说明](README.txt)。
+
+## 2. 自检，手推验证定位和停车
+
+沿用已有 ROS 2 Humble、OpenVINS、RealSense 和 `~/d435i_vio_runs/run-axwlfc2n/review40.yaml`。保留实测的 `imu → camera_link` 变换。新终端均先进入 `~/lan-air/jetson/land-air`。若缺少测试依赖，先执行以下安装命令。
+
+```bash
+sudo apt install python3-numpy python3-scipy python3-yaml python3-pytest g++
+bash land.sh build
+bash land.sh check
+```
+
+终端 A 运行 `bash land.sh sensors`。对准有纹理的静止场景，放稳，等到“定位就绪”再移动。不要同时运行旧的相机或建图脚本。
+
+终端 B 运行 `bash land.sh mapless`。看到 `mapless shadow: ORIGIN READY` 后，当前车体中心为固定起点，车头为正 X，左侧为正 Y。这个模式只预览速度，不向飞控发履带指令。
+
+终端 C 输入目标和查询命令。
+
+```bash
+bash land.sh target 1 0 0
+bash land.sh status
+```
+
+显示 `READY` 后 30 秒内执行 `bash land.sh start`，立即沿直线缓慢手推 1 米，观察 `ARRIVED`。下一轮先停稳，用 `bash land.sh origin` 重设起点，再重复目标和启动命令。跟踪中放入前方障碍，看到 `FAULT` 或 `STOP` 时立即停止手推，核对 `/land_air/track_preview` 左右速度清零。随时可用 `bash land.sh stop` 取消。结束后在 B 按 Ctrl+C，在 A 按 q。
+
+免建图模式直达相对目标，前方遇障会中止，无法主动绕障。若静止时定位持续外漂，先停止测试并重做定位，勿进入动力测试。
+
+## 3. 验证专用地面协议
+
+原 CH11 没有本工程的履带接收接口。只有在匹配的地面诊断固件上、地面模块已运行且动力仍隔离时，才执行 `bash land.sh usb-probe`。此命令仅发送禁用零速请求。诊断版应返回 `USB STATUS OK`，随后拒绝许可并以非零状态退出。没有任何专用状态回报时，先查模块和协议，不要接动力。
+
+## 4. 台架通过后再落地
+
+本目录只提供 Jetson 端和离线模拟测试。飞控固件单独准备。实测机体尺寸、相机安装姿态、履带速度换算和遥控授权开关，用单独配置保留实测值。默认 `calibrated: false` 禁止硬件控制。
+
+标定版需先通过 `USB ZERO ACK OK`。固定地面构型、隔离旋翼动力、架空履带，准备独立急停。逐项验证左右方向、停车、接管、断线停车和重连不自启。回执不能证明履带实际停转。全部通过后在有人监护的平整空地做低速 1 米直线，再测转向和遇障停车。详见[详细说明第七、八节](README.txt)。

@@ -1,0 +1,6 @@
+jetson_ws/build/
+jetson_ws/install/
+jetson_ws/log/
+__pycache__/
+.pytest_cache/
+*.pyc

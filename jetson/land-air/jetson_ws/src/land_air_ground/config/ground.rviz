@@ -1,0 +1,58 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: map
+    Background Color: 35; 39; 43
+    Frame Rate: 25
+  Displays:
+    - Class: rviz_default_plugins/Map
+      Enabled: true
+      Name: Ground clearance
+      Alpha: 0.85
+      Topic:
+        Value: /land_air/map
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: Ground route
+      Color: 0; 150; 225
+      Line Style: Billboards
+      Line Width: 0.035
+      Offset: {X: 0, Y: 0, Z: 0.02}
+      Topic:
+        Value: /planner/path
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Base
+      Color: 250; 90; 30
+      Shape: Arrow
+      Shaft Length: 0.26
+      Shaft Radius: 0.035
+      Head Length: 0.1
+      Head Radius: 0.065
+      Topic:
+        Value: /land_air/base_pose
+        Depth: 2
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/SetGoal
+      Topic: /goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Scale: 90
+      X: 0
+      Y: 0
+      Angle: 0
+Window Geometry:
+  Width: 1250
+  Height: 850
