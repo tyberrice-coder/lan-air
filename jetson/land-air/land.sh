@@ -11,6 +11,10 @@ if (( $# )); then shift; fi
 fail() { echo "$*" >&2; exit 1; }
 
 case "$op" in
+    rc)
+        [[ $# == 0 ]] || fail '用法：bash land.sh rc'
+        export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
+        exec /usr/bin/python3 -m land_air_ground.rc_check ;;
     track)
         [[ $# == 1 ]] || fail '用法：bash land.sh track status|left|right|stop'
         export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
@@ -31,6 +35,7 @@ case "$op" in
         [[ $# == 2 && -c $1 && $2 =~ ^[1-9][0-9]*$ ]] || fail 'agent 串口设备 波特率（两端按现机核对）'
         exec MicroXRCEAgent serial --dev "$1" -b "$2" ;;
     help|-h|--help)
+        echo 'bash land.sh rc （USB 只读查看接收机、通道、机型及机构模块，无需 QGC）'
         echo 'bash land.sh build | check | sensors | mapping | sensors-stop | rviz'
         echo 'bash land.sh usb [设备] | usb-probe [设备] （USB 心跳 / 禁用零速握手）'
         echo 'bash land.sh track status|left|right|stop （LAF2 变形和单侧点动）'

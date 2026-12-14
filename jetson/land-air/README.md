@@ -20,6 +20,21 @@ bash land.sh usb
 
 先关闭占用该串口的 QGroundControl、MAVROS 等程序。看到 `PX4 HEARTBEAT OK` 后记录 sysid 和 MAVLink 版本。此命令只发伴随计算机心跳，不解锁、不切模式。后续专用协议需要 MAVLink 2。
 
+### 没有安装 QGC 时检查遥控器
+
+原版 CH11 和 FOLD2 都可以用下列命令。先拆桨，物理隔离旋翼、履带和折叠机构动力，飞控保持锁定。只接一块飞控，保留接收机正常供电，打开已对频的遥控器。关闭其他 USB 控制程序和 MAVLink 控制台。接收机电源要按原机接线核实，不能从 USB 心跳判断。
+
+```bash
+bash land.sh rc
+```
+
+此命令只请求标准遥测、读取 SYS_AUTOSTART，并在专用 USB 连接上打开临时 PX4 控制台执行固定的状态查询。它会关闭该 USB 上遗留的控制台会话，不发送解锁、参数写入、启动模块、模拟遥控或舵机命令。无需 ROS 和相机。
+
+- `RC state: searching for signal` 表示接收机输入还没有锁定。先核对接收机供电、对频和信号连接。
+- `found` 后核对 `rc_lost`、`rc_failsafe` 和 `signal_lost` 是否为 False，时间戳是否新鲜。仅有 RC_CHANNELS 原始值不能确认实时链路。FOLD2 还要求至少 8 通道。
+- `listener land_air_status` 显示未知主题时，当前固件没有这个接口。原版 CH11 因此无法回应 `track status`。若显示尚未发布，核对机构模块是否运行。原 CH11 的 status 在运行时也可能没有文字输出。
+- 这份定制源码仅在 SYS_AUTOSTART 为 4001 时自动启动机构模块。不要仅为了启动模块修改机型。若只收到标准遥测而无控制台结果，先查串口是否独占、固件是否支持 MAVLink Shell。
+
 若未自动找到设备，用 `ls -l /dev/serial/by-id/` 确认对应串口。仅当它确实是 ttyACM0 时，执行 `bash land.sh usb /dev/ttyACM0`。权限、系统号、相机文件及参数见[详细说明](README.txt)。
 
 ## 2. 自检，手推验证定位和停车
