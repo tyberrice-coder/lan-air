@@ -1,6 +1,8 @@
 # land-air 地面联调
 
-**本轮使用 [FOLD2 无相机台架流程](FOLD.txt)**。原遥控器负责切换地面形态、机臂折叠和手动驾驶。Jetson 只在终端输入 `YES` 后接管一次单侧点动，无需额外通道。先核对配套飞控固件及台架条件，再用 `bash land.sh track status` 查询。不要推 CH2 授权。
+**本轮请看 [CH11 履带接管说明](TAKEOVER.txt)**。有 SBUS、需要遥控折叠时选 RC3，查 `bash land.sh track status`。无遥控、已预先固定在地面姿态的架空台架选 SOLO3，查 `bash land.sh solo status`。两版都需要配套飞控固件，只支持现场授权的单侧点动。先拆桨、隔离旋翼动力、架空履带并准备独立断电。
+
+后续章节是历史版本和规划预览。旧 [FOLD2 流程](FOLD.txt) 用原遥控器变形，兼容 track 命令。RC3 与 SOLO3 都不接收连续规划速度。
 
 旧的 [LAB1 台架版](BENCH.txt) 仅供旧固件使用。下文第 3、4 节的 LAG1 诊断、拨杆授权和 usb-probe 与 FOLD2 不兼容。FOLD2 的标定自主入口另见 [FOLD.txt 第五节](FOLD.txt)。
 

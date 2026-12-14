@@ -39,7 +39,8 @@ def summary(command, result):
             key = s.partition(':')[0].strip()
             if key in ('timestamp', 'timestamp_last_signal', 'channel_count', 'input_source',
                        'rc_lost', 'rc_failsafe', 'signal_lost', 'owner', 'reason', 'flags',
-                       'pos3', 'pos4', 'pos5', 'target5') or key.startswith('Instance '):
+                       'pos3', 'pos4', 'pos5', 'target5', 'variant',
+                       'fault_id', 'fault_reg', 'fault_value') or key.startswith('Instance '):
                 keep.append(s)
             if key == 'channels' and command == 'listener rc_channels':
                 values = re.search(r'\[([^\]]+)\]', s)

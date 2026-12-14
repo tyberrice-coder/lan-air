@@ -109,5 +109,8 @@ def test_rejects_extra_commands(rig):
 def test_unpublished_and_fresh_topics():
     show = rc_check.summary
     assert '尚未发布' in show('listener land_air_status', 'never published')
+    assert 'variant: 4' in show('listener land_air_status', 'owner: 0\nvariant: 4\nreason: 15')
+    info = show('listener land_air_status', 'reason: 7\nfault_id: 3\nfault_reg: 33\nfault_value: 1')
+    assert all(word in info for word in ('fault_id: 3', 'fault_reg: 33', 'fault_value: 1'))
     assert 'pos3: 1141' in show('listener land_air_status', 'owner: 0\npos3: 1141\nreason: 0')
     assert 'searching for signal' in show('rc_input status', 'RC state: searching for signal: DSM')

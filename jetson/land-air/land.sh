@@ -19,6 +19,10 @@ case "$op" in
         [[ $# == 1 ]] || fail '用法：bash land.sh track status|left|right|stop'
         export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
         exec /usr/bin/python3 -m land_air_ground.track "$1" ;;
+    solo)
+        [[ $# == 1 ]] || fail '用法：bash land.sh solo status|left|right|stop'
+        export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
+        exec /usr/bin/python3 -m land_air_ground.track --solo "$1" ;;
     bench)
         [[ $# == 1 ]] || fail '用法：bash land.sh bench status|left|right'
         export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
@@ -38,7 +42,8 @@ case "$op" in
         echo 'bash land.sh rc （USB 只读查看接收机、通道、机型及机构模块，无需 QGC）'
         echo 'bash land.sh build | check | sensors | mapping | sensors-stop | rviz'
         echo 'bash land.sh usb [设备] | usb-probe [设备] （USB 心跳 / 禁用零速握手）'
-        echo 'bash land.sh track status|left|right|stop （LAF2 变形和单侧点动）'
+        echo 'bash land.sh track status|left|right|stop （CH11-RC3 / FOLD2，遥控变形，无需额外通道）'
+        echo 'bash land.sh solo status|left|right|stop （仅 LAS3 无遥控架空台架，必须预先折叠并机械固定）'
         echo 'bash land.sh bench status|left|right （仅 LAB1 台架专版，单侧点动）'
         echo 'bash land.sh mapless [shadow|usb|px4|fold] | target 前方米 左方米 航向度 | origin | rviz-mapless'
         echo 'bash land.sh mapless fold | fold-map 地图.bt 地面Z （仅 LAV2 标定自主版）'

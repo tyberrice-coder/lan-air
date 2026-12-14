@@ -1,5 +1,6 @@
 """One supervised, single-track bench pulse. No ROS, VIO or planner inputs."""
 import argparse
+import signal
 import struct
 import sys
 from time import sleep
@@ -54,6 +55,7 @@ class BenchLink(UsbBridge):
     wire_command, wire_report, wire_magic = COMMAND, REPORT, MAGIC
     wire_response, status_type = RESPONSE, Status
     recover = '松开 CH2 并回中'
+    diagnostics = ''
     stop_timeout = .20
     stop_reasons = (0, 9)
 
@@ -103,7 +105,8 @@ class BenchLink(UsbBridge):
                 self._query()
                 next_query = self.clock() + PERIOD
             sleep(.002)
-        raise RuntimeError(f'没有新鲜 {self.wire_magic.decode()} 回报，请检查对应固件和 air_ground_vehicle 模块')
+        raise RuntimeError(f'没有新鲜 {self.wire_magic.decode()} 回报，请检查对应固件和 air_ground_vehicle 模块'
+                           f'{self.diagnostics}')
 
     def _request(self, session, epoch, stamp, seq, side=None):
         data = REQUEST.pack(self.wire_magic, session, epoch, stamp, seq,
@@ -126,13 +129,16 @@ class BenchLink(UsbBridge):
                 self._query()
                 return self._wait(previous, .5, query_again=True)
             sleep(.01)
-        raise RuntimeError('没有匹配的 PX4 心跳，请先执行 bash land.sh usb')
+        raise RuntimeError(f'没有匹配的 PX4 心跳，请先执行 bash land.sh usb{self.diagnostics}')
 
     def _issue(self, side=None):
         self.seq += 1
         self._request(self.gate.session_id, self.epoch, self.report.stamp, self.seq, side)
 
     def _stop(self):
+        # Ctrl+C can arrive after a write and before parsing its reply. Drain
+        # already buffered feedback without waiting for a new challenge.
+        self.poll()
         # The reply to the stop itself may still describe the preceding pulse.
         previous = self.report
         self._issue()
@@ -203,10 +209,17 @@ class BenchLink(UsbBridge):
                 sleep(max(0., due - self.clock()))
         finally:
             if started is not None:
+                # Do not let a second terminal SIGINT cut a stop frame in half.
+                # Restore the caller's mask after the bounded ACK check.
+                mask = getattr(signal, 'pthread_sigmask', None)
+                previous_mask = mask(signal.SIG_BLOCK, {signal.SIGINT}) if mask else None
                 try:
                     final = self._stop()
                 except Exception as exc:
                     raise RuntimeError(f'停止未确认，请{self.recover}并切断驱动电源。{exc}') from exc
+                finally:
+                    if mask:
+                        mask(signal.SIG_SETMASK, previous_mask)
         if not active_ack:
             raise RuntimeError('已收到停止回执，但未确认点动命令')
         return final

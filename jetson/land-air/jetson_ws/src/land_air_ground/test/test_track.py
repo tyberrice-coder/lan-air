@@ -11,7 +11,7 @@ from test_usb import MemoryPort, heartbeat, peer, receive, report
 class TrackPort(MemoryPort):
     """A report describes the board's state one tick before the request."""
 
-    def __init__(self):
+    def __init__(self, solo=False):
         super().__init__()
         self.sender = peer()
         self.now = 1.
@@ -21,7 +21,8 @@ class TrackPort(MemoryPort):
         self.flags = 0x17
         self.peaks = (-32768, -32768)
         self.positions = (1141, 2959, 910, 910)
-        self.magic, self.kind = b'LAF2', 0xca76
+        self.solo = solo
+        self.magic, self.kind = (b'LAS3', 0xca7a) if solo else (b'LAF2', 0xca76)
         self.fault = ''
 
     def wait(self, seconds):
@@ -33,11 +34,11 @@ class TrackPort(MemoryPort):
         if msg.get_type() == 'HEARTBEAT':
             receive(self, self.sender, heartbeat(self.sender))
             return len(data)
-        assert msg.get_type() == 'TUNNEL' and msg.payload_type == 0xca75
+        assert msg.get_type() == 'TUNNEL' and msg.payload_type == (0xca79 if self.solo else 0xca75)
         assert (msg.target_system, msg.target_component, msg.payload_length) == (1, 1, 37)
         magic, session, epoch, stamp, seq, left, right, active = struct.unpack_from(
             '<4sQQQIhhB', bytes(msg.payload))
-        assert magic == b'LAF2'
+        assert magic == (b'LAS3' if self.solo else b'LAF2')
         self.commands.append((session, seq, left, right, active))
         if seq:
             assert epoch == self.epoch and 0 < stamp <= self.stamp
@@ -73,13 +74,14 @@ class TrackPort(MemoryPort):
         return len(data)
 
 
-@pytest.fixture
-def rig(monkeypatch):
-    port = TrackPort()
+@pytest.fixture(params=[False, True], ids=['LAF2', 'LAS3'])
+def rig(monkeypatch, request):
+    port = TrackPort(request.param)
     monkeypatch.setattr(bench, 'sleep', port.wait)
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
-    monkeypatch.setattr('builtins.input', lambda _: 'YES')
-    link = track.TrackLink(port, clock=lambda: port.now)
+    monkeypatch.setattr('builtins.input', lambda _: 'SOLO' if port.solo else 'YES')
+    cls = track.SoloLink if port.solo else track.TrackLink
+    link = cls(port, clock=lambda: port.now)
     yield link, port
     link.close()
 
@@ -140,7 +142,9 @@ def test_prompt_requires_explicit_interactive_yes_and_rechecks(rig, monkeypatch,
             port.source = 1
         if fault == 'target':
             port.positions = (1141, 2959, 2050, 2050)
-        return 'yes' if fault == 'cancel' else 'YES'
+        if fault == 'cancel':
+            return 'YES' if port.solo else 'SOLO'
+        return 'SOLO' if port.solo else 'YES'
 
     monkeypatch.setattr('builtins.input', confirm)
     with pytest.raises(RuntimeError):
@@ -175,3 +179,54 @@ def test_standalone_stop_only_accepts_new_epoch_and_inactive_receipt(rig, fault)
     else:
         assert link.revoke(first).reason == 20
     assert [cmd for cmd in port.commands if cmd[1]] == [(0, 1, 0, 0, 0)]
+
+
+@pytest.mark.parametrize('field', ['magic', 'kind'])
+def test_no_cross_protocol_or_automatic_fallback(rig, field):
+    link, port = rig
+    other = TrackPort(not port.solo)
+    setattr(port, field, getattr(other, field))
+    with pytest.raises(RuntimeError, match='bash land.sh rc'):
+        link.status()
+    assert not any(cmd[1] for cmd in port.commands)
+
+
+@pytest.mark.parametrize('reason, phrase', [(21, '断电重启'), (22, '台架自检'),
+                                             (23, '折叠'), (24, '外部停车')])
+def test_interlocks_do_not_prompt_or_grant(rig, monkeypatch, reason, phrase):
+    link, port = rig
+    port.reason = reason
+    monkeypatch.setattr('builtins.input', lambda _: pytest.fail('blocked operation prompted'))
+    with pytest.raises(RuntimeError, match=phrase):
+        link.pulse('left', link.status())
+    assert port.commands == [(0, 0, 0, 0, 0)]
+
+
+@pytest.mark.parametrize('reason', [11, 15])
+def test_solo_wait_indication_does_not_require_radio(rig, reason):
+    link, port = rig
+    port.reason = reason
+    text = link.status().describe()
+    assert ('等待台架稳定' in text) == port.solo
+
+
+def test_cli_selects_only_explicit_firmware_and_warns_before_motion(rig, monkeypatch, capsys):
+    link, port = rig
+    cls = track.SoloLink if port.solo else track.TrackLink
+    monkeypatch.setattr(cls, 'open', lambda: link)
+    monkeypatch.setattr(sys, 'argv', ['track.py'] + (['--solo'] if port.solo else []) + ['right'])
+
+    def confirm(prompt):
+        for phrase in ('无遥控', '独立断电', '拆桨', '架空', '机械固定', 'SOLO') if port.solo else ('YES', '两杆回中'):
+            assert phrase in prompt
+        assert not any(cmd[1] for cmd in port.commands)
+        return 'SOLO' if port.solo else 'YES'
+
+    monkeypatch.setattr('builtins.input', confirm)
+    track.main()
+    out = capsys.readouterr().out
+    assert ('SOLO STOP ACK' if port.solo else 'TRACK STOP ACK') in out
+    if port.solo:
+        assert 'CH1、CH2' not in out and '不表示接收到遥控信号' in out
+    else:
+        assert '无需额外授权通道' in out
