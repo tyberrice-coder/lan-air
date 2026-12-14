@@ -9,6 +9,10 @@ if (( $# )); then shift; fi
 fail() { echo "$*" >&2; exit 1; }
 
 case "$op" in
+    bench)
+        [[ $# == 1 ]] || fail '用法：bash land.sh bench status|left|right'
+        export PYTHONPATH="$pkg${PYTHONPATH:+:$PYTHONPATH}"
+        exec /usr/bin/python3 -m land_air_ground.bench "$1" ;;
     usb|usb-probe)
         [[ $# -le 1 ]] || fail '用法：bash land.sh usb [设备路径]'
         if (( $# )); then export LAND_USB_DEV="$1"; fi
@@ -23,6 +27,7 @@ case "$op" in
     help|-h|--help)
         echo 'bash land.sh build | check | sensors | mapping | sensors-stop | rviz'
         echo 'bash land.sh usb [设备] | usb-probe [设备] （USB 心跳 / 禁用零速握手）'
+        echo 'bash land.sh bench status|left|right （仅 LAB1 台架专版，单侧点动）'
         echo 'bash land.sh mapless [shadow|usb|px4] | target 前方米 左方米 航向度 | origin | rviz-mapless'
         echo 'bash land.sh inspect 地图.bt [地面Z]'
         echo 'bash land.sh shadow 地图.bt 地面Z | usb-map 地图.bt 地面Z | px4 地图.bt 地面Z'
