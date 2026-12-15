@@ -1,4 +1,4 @@
-# 下面是试算值。实测前保持 calibrated 为 false，仅允许 shadow。
+# 下面是试算值。实测前保持 calibrated 为 false，仅用于模拟和预览。
 calibrated: false
 # 在车体中心坐标中量 camera_link 的 xyz 和绕 xyz 的 roll/pitch/yaw（度）。
 # 车体原点在两履带接地面中心，x 前 y 左 z 上，角度使用 ROS 固定轴顺序。
@@ -22,3 +22,8 @@ pose_timeout_s: 0.30
 visual_timeout_s: 0.40
 depth_timeout_s: 0.35
 max_cells: 1000000
+# 必须分侧实测。填写该侧履带速度指令绝对值除以实际线速度绝对值（m/s）。
+# 两侧均填写正数，右侧镜像由程序处理。零表示未标定，将禁止 drive。
+# G4 实机初测要求 max_track_mps ≤ 0.12 且每侧系数 × max_track_mps ≤ 1000。
+left_counts_per_mps: 0.0
+right_counts_per_mps: 0.0

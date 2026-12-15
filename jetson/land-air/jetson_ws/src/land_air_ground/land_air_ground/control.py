@@ -33,6 +33,8 @@ class Config:
     visual_timeout_s: float
     depth_timeout_s: float
     max_cells: int
+    left_counts_per_mps: float = 0.
+    right_counts_per_mps: float = 0.
 
     @classmethod
     def load(cls, filename):
@@ -48,6 +50,9 @@ class Config:
             if f.name in ('camera_xyz_m', 'camera_rpy_deg'):
                 if not isinstance(v, list) or len(v) != 3 or not np.isfinite(v).all():
                     raise ValueError('Need three finite values for ' + f.name)
+            elif f.name in ('left_counts_per_mps', 'right_counts_per_mps'):
+                if type(v) not in (float, int) or not math.isfinite(v) or v < 0:
+                    raise ValueError('Expected finite nonnegative ' + f.name)
             elif type(v) not in (float, int) or not math.isfinite(v) or v <= 0:
                 raise ValueError('Expected positive ' + f.name)
         if self.max_track_mps > 0.30 or self.max_yaw_rps > 1.0:

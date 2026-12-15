@@ -1,6 +1,10 @@
 # land-air 地面联调
 
-**本轮请看 [CH11 履带接管说明](TAKEOVER.txt)**。有 SBUS、需要遥控折叠时选 RC3，查 `bash land.sh track status`。无遥控、已预先固定在地面姿态的架空台架选 SOLO3，查 `bash land.sh solo status`。两版都需要配套飞控固件，只支持现场授权的单侧点动。先拆桨、隔离旋翼动力、架空履带并准备独立断电。
+**当前版本请看 [GROUND4 纯地面免建图操作说明](GROUND4.txt)**。统一用 `bash ground.sh help`。G4 支持 SBUS 和 USB 同时连接，停车切换控制权，D435i 实时避障，RViz 选点。实机需配套独立地面固件。模拟和手推预览均不使用履带输出。
+
+## 历史版本
+
+[CH11 履带接管说明](TAKEOVER.txt) 仅用于 RC3 和 SOLO3 台架固件。请勿把旧命令与 G4 混用。
 
 后续章节是历史版本和规划预览。旧 [FOLD2 流程](FOLD.txt) 用原遥控器变形，兼容 track 命令。RC3 与 SOLO3 都不接收连续规划速度。
 

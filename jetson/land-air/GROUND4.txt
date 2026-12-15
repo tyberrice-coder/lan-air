@@ -1,0 +1,157 @@
+land-air  |  GROUND4 纯地面免建图操作说明
+
+一  设备和范围
+
+D435i 的左右红外、机内 IMU、深度图 → Jetson 的 OpenVINS 与当前深度帧避障
+RViz 目标 → 地面差速规划 → USB 数据线 → Kakute H7 地面专版 → 原舵机板
+SBUS 接收机也接在原飞控口。两路可同时在线，飞控只采纳一个来源的速度。
+无需地图文件、OctoMap、GPS、飞行解锁、Offboard、额外遥控通道或串口切换板。
+
+新入口统一为 bash ground.sh。历史 land.sh track、solo、usb-probe、mapless 等命令
+不能操作 G4。新脚本只复用历史脚本的构建、测试、相机定位与 ROS 操作工具。
+G4 的 STOP、MANUAL、JETSON 三种状态均无飞行控制。原版 CH11 不认识 LGD4。
+只需要模拟或手推预览时，可以不接飞控、也不用刷机。
+
+二  Jetson 更新与模拟
+
+    git -C ~/lan-air pull --ff-only
+    cd ~/lan-air/jetson/land-air
+    bash ground.sh build
+    bash ground.sh check
+
+以下每个终端先执行 cd ~/lan-air/jetson/land-air。保持同一 ROS_DOMAIN_ID。
+ROS 2 Humble、colcon 和 RViz2 在本机运行。操作脚本只使用本机 ROS 通信。
+首次缺包时按需安装。已有依赖可跳过。
+
+    sudo apt install python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-pytest python3-serial python3-lxml python3-pip ros-humble-rviz2 ros-humble-tf2-ros-py g++
+    /usr/bin/python3 -m pip install --user pymavlink==2.4.50
+
+终端 B 运行 bash ground.sh demo
+终端 C 运行 bash ground.sh rviz
+终端 D 运行 bash ground.sh status
+
+等待 ORIGIN READY。RViz 固定坐标系 land_air_start，起点为 (0,0)，X 向前，Y 向左。
+白色箭头为车体，绿色为目标，珊瑚色为当前障碍，青色为当前路径段，金色为已走轨迹。
+在 2D Goal Pose 工具中按下左键选位置，拖动指示到达朝向后松开。
+先试起点前方 3 m、左侧 0 m、朝前。等效命令为 bash ground.sh target 3 0 0。
+命令参数依次是相对本次固定起点的 X 米、Y 米、航向角度，左转为正。
+确认 READY 后 30 秒内在终端 D 执行
+
+    bash ground.sh start
+    bash ground.sh status
+
+预期 TRACKING，绕开模拟方块后 ARRIVED。停车并清除目标用 bash ground.sh stop。
+行驶中另发目标会先停车，请停稳后重发目标再 start。停止模拟后才能启动预览或实机。
+程序不自动从故障恢复。重设起点时停车，在终端 D 运行 bash ground.sh origin 并重新选点。
+
+三  相机预览，无履带输出
+
+使用已实测的 D435i 机内双目、IMU 和深度流。保留以下文件与 TF。
+
+    ~/openvins_ws/install/setup.bash
+    ~/d435i_vio_runs/run-axwlfc2n/review40.yaml
+    ~/d435i_vio_runs/run-axwlfc2n/imu.yaml
+    ~/d435i_vio_runs/run-axwlfc2n/cameras.yaml
+    imu → camera_link    -0.00552 0.00510 0.01174  0.5 -0.5 0.5 0.5
+
+review40.yaml 的 track_frequency 为 40.0。实际帧率取决于输入相机。
+相机固定在地面姿态车体上，面对约 1 米外有纹理的静止场景。不要近贴白板初始化。
+终端 A 运行 bash ground.sh sensors。等待 OpenVINS 初始化、静置约 15 秒至“定位就绪”。
+终端 B 运行 bash ground.sh preview。保持静止到 ORIGIN READY。
+终端 C 和 D 按模拟流程运行。手推车体检查走向、尺度、障碍及到点停止。
+此阶段不打开飞控 USB。用 ros2 topic echo /land_air/track_preview 查看左右速度建议，
+需在该检查终端执行 source /opt/ros/humble/setup.bash 和 export ROS_LOCALHOST_ONLY=1。
+运行完先在 D 停车，再在 B 按 Ctrl+C。A 按 q 停止或执行 bash ground.sh sensors-stop。
+
+四  实机固件与台架
+
+仅适用已核对的 Holybro Kakute H7（board_id 1048）与原定制接线。
+先备份原固件和参数。拆桨，物理断开旋翼动力，架空履带，机臂活动范围内不得有人或障碍。
+保证有可直接切断驱动和机构动力的独立急停。软件停车不能覆盖舵机总线断线或控制器故障。
+使用电脑端 QGroundControl 固件页的自定义固件选项，按提示连接板子并加载配套的
+land-air-CH11-GROUND4.px4。只刷匹配硬件，切勿忽略板型错误。Jetson 不需要 QGC。
+刷机更换板上运行的固件。原 CH11 源码和原版镜像单独保留。固件文件在本地交付包，
+不在 Jetson 代码仓库。切换回原版前断开机构动力并核查备份参数。
+
+关闭占用飞控口的 QGC。Jetson USB 主机口 → 飞控 Type-C。按原方式给舵机板供电。
+飞控 /dev/ttyS4 接 SBUS，/dev/ttyS0 保持原舵机板总线 115200。没有第二路总线写入者。
+G4 要求 ID1/2 已是速度模式、ID3/4 已是位置模式，扭矩已启用，并支持写应答和读回。
+不会自动改 EEPROM。上电会尝试发履带零速并检查 1 至 4 号设备，不主动折叠。
+原版若未配置这些模式，先按舵机说明核对。出现 reason=7/8 或 fault_id 非零时不要继续。
+运行中总线异常会锁定。断驱动动力、排查反馈、重新上电，检查后再申请。
+
+    bash ground.sh board
+
+必须出现 G4 mode=STOP，reason=0，停稳=1，lease=0，fault_id=0。核对 ID3/4 位置和 ID1/2 零速。
+只有 PX4 心跳不代表新固件工作。多串口时 export LAND_USB_DEV=/dev/ttyACM0，按实际设备选择。
+board 只查询，不授权。drive 独占串口期间用 status，不能同时再运行 board 或 halt。
+
+五  遥控与 Jetson 切换
+
+开始前将 CH1 转向与 CH2 前进回中，CH3 低、CH6 低。CH7 高档在 G4 中仅表示退出地面驾驶。
+高档保持至少 0.5 秒，再拨至中档并保持。满足停车条件会选 MANUAL 并按原地面姿态折叠。
+也可从 STOP 开始，CH7 中档，稳定至少 0.5 秒，执行 bash ground.sh manual，输入 MANUAL。
+折叠会实际运动。等待遥控就绪=1，检查位置、左右方向和停转。CH1/2 各有 ±0.1 中位死区。
+CH7 离开中档或 CH6 离开低档会退出驾驶。G4 不实现飞行、立起、吸顶、旋翼折叠或自动复飞。
+
+切至 Jetson 时先回中、停稳，CH7 保持中档。每次只执行一步并检查上一步状态。
+
+    bash ground.sh halt
+    bash ground.sh board
+    bash ground.sh auto
+    bash ground.sh fold
+    bash ground.sh board
+
+halt 请求 STOP。确认停稳后至少等待 0.5 秒再 auto，输入 AUTO 仅选择 JETSON。
+fold 输入 FOLD 时才请求机臂下折。若已到位无需重复折叠。
+ID3 = 2050 - 1023 + 114 = 1141，ID4 = 2050 + 1023 - 114 = 2959。
+两侧速度 1000、加速度 50。均为原始计数，允许位置偏差 ±35，要求反馈静止且稳定。
+G4 不读写 ID5。超时或反馈异常不得驾驶。halt 负责履带归零与撤销控制权，
+已下发到位置舵机的折叠动作可能继续，紧急情况直接切断机构动力。
+
+单独使用 Jetson 可以在无 SBUS 信号的情况下冷启动。不需要遥控器模拟通道。
+若本次上电见过接收机，后续必须保持其有效、低油门、地面档且摇杆居中。
+丢信号或动杆会退出 Jetson 驾驶并请求停车。此时遥控器仍须重新申请控制权。
+恢复信号并停稳后重新选择。若主动拆走接收机，先停机、断开动力，再按无遥控方式重启。
+两者同时连接不需要拔线。遥控紧急退出时可切 CH7 高档，停稳后再按手动流程操作。
+
+六  实机参数与导航
+
+    mkdir -p ~/.config/land-air
+    cp -n jetson_ws/src/land_air_ground/config/ground.yaml ~/.config/land-air/ground.yaml
+    nano ~/.config/land-air/ground.yaml
+    export LAND_GROUND_CONFIG="$HOME/.config/land-air/ground.yaml"
+
+仅在终端 B 启动 preview 或 drive 前需要导出变量，每次新开终端都要导出。不要覆盖已有实测数据。
+以地面姿态下左右履带接地中心为车体原点。camera_xyz_m 填 camera_link 在车体中的实测位置，
+camera_rpy_deg 填安装方向，均不是 imu → camera_link 的静态 TF。
+量取含机臂的最大外接圆半径 radius_m、总高 height_m、两履带中心距 track_width_m，
+留足 margin_m 和 stop_clearance_m，须覆盖实际制动距离、盲区和定位误差。
+left_counts_per_mps、right_counts_per_mps 分侧填写实测的正数。可在 MANUAL 架空低速匀速时，
+用轮带标记和视频统计每侧距离与时间，同时用 board 多次读取每侧速度反馈。先核对反馈和指令
+单位一致，按 |速度计数| × 时间秒 / 履带走过的米数 估算，再在地面手动低速复核打滑影响。
+右侧镜像由软件处理。预览中确认车体尺寸、前后方向及目标尺度，完成标定后才填 calibrated: true。
+默认 false 或任一系数为零均禁止自主输出。最大单侧速度不超过 0.12 m/s，
+系数 × 最大单侧速度不得超过 1000。首测应按实测结果进一步降低限速。
+
+先完成台架、反馈、急停及手推测试。先将机构折到地面姿态，确认 JETSON、折叠=1、停稳=1。
+终端 A 运行 bash ground.sh sensors，等待定位就绪。
+终端 B 导出 LAND_GROUND_CONFIG 后运行 bash ground.sh drive，核对状态，输入 GROUND。
+终端 C 运行 bash ground.sh rviz。确认起点，在车前空旷处给 0.3 到 0.5 米目标，朝前。
+终端 D 先 bash ground.sh status，确认 READY 后执行 bash ground.sh start。
+在平地封闭区域由现场人员看护，确认实际方向、停车距离和操作者撤销，再测试单个障碍。
+终端 D 的 bash ground.sh stop 取消当前目标并释放履带控制，保持 JETSON 空闲。
+回遥控时确认停稳，退出终端 B 的 drive，再执行 halt，停稳至少 0.5 秒后按手动流程申请。
+退出 drive 或切换模式不会自动续跑旧目标。停车未确认要立即独立断电。
+
+七  使用边界
+
+只根据当前深度帧和视觉惯性里程计做近距离局部规划，控制周期目标 20 Hz，前视最多 2 米。
+程序保留当前绕行点和显示轨迹，不生成全局占据地图。视野外目标先转向，找不到通道会停。
+地面目标距当前车体至多 10 米，单次执行至多 120 秒。不能保证穿过迷宫或自动绕出死胡同。
+只适合平整、有纹理、照明稳定的地面。单个前向相机不能覆盖侧后方、近场盲区、
+悬崖、玻璃和细小障碍。转向扫掠区域也要预先清空。深度缺失、明显外漂、过大倾角、
+定位与图像不同步、图像或 IMU 中断等会触发拒绝或停车，缓慢漂移不一定能被检测出来。
+若 RViz 轨迹明显偏离实车，主动停车，重新核对相机固定和定位，再重设起点。
+飞控以自身时间计，速度命令授权到对应反馈时间戳后 150 ms 失效，下一次控制检查请求零速。
+该时限不包含总线延迟和机械制动时间。软件停止不能替代硬件急停。

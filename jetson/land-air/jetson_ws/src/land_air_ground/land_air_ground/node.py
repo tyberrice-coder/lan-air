@@ -71,13 +71,14 @@ class GroundNode(Node):
         self.path_pub = self.create_publisher(Path, '/planner/path', retained)
         self.base_pub = self.create_publisher(PoseStamped, '/land_air/base_pose', 2)
         self.preview = self.create_publisher(Vector3Stamped, '/land_air/track_preview', 2)
-        self.create_subscription(PoseWithCovarianceStamped, '/ov_msckf/poseimu', self.on_pose, live)
-        self.create_subscription(Imu, '/camera/camera/imu', self.on_imu, live)
-        self.create_subscription(CameraInfo, '/camera/camera/depth/camera_info', self.on_info, live)
-        self.create_subscription(Image, '/camera/camera/depth/image_rect_raw', self.on_depth, live)
-        for side in (1, 2):
-            self.create_subscription(Image, f'/camera/camera/infra{side}/image_rect_raw',
-                                     lambda msg, index=side: self.on_ir(index, msg), live)
+        if mode != 'demo':
+            self.create_subscription(PoseWithCovarianceStamped, '/ov_msckf/poseimu', self.on_pose, live)
+            self.create_subscription(Imu, '/camera/camera/imu', self.on_imu, live)
+            self.create_subscription(CameraInfo, '/camera/camera/depth/camera_info', self.on_info, live)
+            self.create_subscription(Image, '/camera/camera/depth/image_rect_raw', self.on_depth, live)
+            for side in (1, 2):
+                self.create_subscription(Image, f'/camera/camera/infra{side}/image_rect_raw',
+                                         lambda msg, index=side: self.on_ir(index, msg), live)
         if grid is None:
             self.local_tf = TransformBroadcaster(self)
             self.create_service(Trigger, '/land_air/origin', self.origin)

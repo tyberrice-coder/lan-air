@@ -22,9 +22,32 @@ from land_air_ground.ground_map import GroundMap
 from land_air_ground.control import IMU_R_LINK, Config
 
 
+def test_drive_preflight_before_open(monkeypatch):
+    from land_air_ground.camera_ground import CameraGround
+    from land_air_ground.ground_usb import GroundOutput
+
+    def forbidden(*args):
+        pytest.fail('unverified drive tried to open USB')
+
+    monkeypatch.setattr(GroundOutput, 'open', staticmethod(forbidden))
+    cfg = Config.load(Path(__file__).parent.parent / 'config/ground.yaml')
+    cfg = replace(cfg, calibrated=True, left_counts_per_mps=1000., right_counts_per_mps=1000.,
+                  max_track_mps=.12)
+    for invalid in (-1., True, float('inf'), float('nan')):
+        with pytest.raises(ValueError):
+            replace(cfg, left_counts_per_mps=invalid)
+    for change in ({'calibrated': False}, {'left_counts_per_mps': 0.},
+                   {'right_counts_per_mps': 0.}, {'right_counts_per_mps': 10000.},
+                   {'max_track_mps': .13}):
+        with pytest.raises(ValueError):
+            CameraGround(replace(cfg, **change), 'drive')
+
+
 @pytest.mark.skipif(os.environ.get('LAND_ISOLATED_CHECK') != 'yes', reason='Use bash land.sh check')
-@pytest.mark.parametrize('mapless, usb', [(False, False), (True, False), (True, True)])
-def test_ros_shadow_end_to_end(mapless, usb, monkeypatch):
+@pytest.mark.parametrize('mapless, usb, camera', [
+    (False, False, ''), (True, False, ''), (True, True, ''),
+    (True, False, 'preview'), (True, False, 'drive')])
+def test_ros_shadow_end_to_end(mapless, usb, camera, monkeypatch):
     root = Path(__file__).parent
     cfg = Config.load(root.parent / 'config/ground.yaml')
     grid = None if mapless else GroundMap.load(root / 'data/liboctomap_flat_room.bt', 0., .38, .43)
@@ -53,7 +76,48 @@ def test_ros_shadow_end_to_end(mapless, usb, monkeypatch):
                     receive(port, sender, report(sender, packet))
 
     rclpy.init(args=[])
-    controller = GroundNode(grid, cfg, 'usb' if usb else 'shadow')
+    if camera:
+        from land_air_ground.camera_ground import CameraGround
+        from land_air_ground.ground_usb import GroundOutput
+        actions = []
+
+        class FakeOutput:
+            failed = owned = False
+
+            @staticmethod
+            def open(config):
+                assert camera == 'drive' and config == cfg
+                actions.append('open')
+                return FakeOutput()
+
+            def poll(self):
+                assert not self.owned
+                actions.append('poll')
+
+            def acquire(self):
+                assert not self.owned
+                self.owned = True
+                actions.append('acquire')
+
+            def send(self, left_speed, right_speed):
+                assert self.owned
+                actions.append((left_speed, right_speed))
+
+            def release(self):
+                if self.owned:
+                    self.owned = False
+                    actions.append('release')
+
+            def close(self):
+                self.release()
+                actions.append('close')
+
+        monkeypatch.setattr(GroundOutput, 'open', staticmethod(FakeOutput.open))
+        if camera == 'drive':
+            cfg = replace(cfg, calibrated=True, left_counts_per_mps=1000., right_counts_per_mps=1000.)
+        controller = CameraGround(cfg, camera)
+    else:
+        controller = GroundNode(grid, cfg, 'usb' if usb else 'shadow')
     fixture = rclpy.create_node('land_air_test')
     if usb:
         fixture.create_timer(.005, handle_frames)
@@ -138,15 +202,25 @@ def test_ros_shadow_end_to_end(mapless, usb, monkeypatch):
         if usb:
             run_until(lambda: link.ready())
             assert commands and not any(cmd[2] for cmd in commands)
+        if camera == 'drive':
+            assert actions[0] == 'open' and 'poll' in actions
+            assert set(actions) == {'open', 'poll'}
         response = client.call_async(Trigger.Request())
         run_until(lambda: response.done() and any(l > 0 and r > 0 for l, r in seen))
         assert response.result().success and controller.active
+        if camera == 'drive':
+            assert actions.count('acquire') == 1
+            assert any(isinstance(a, tuple) and min(a) > 0 for a in actions)
         pose.pose.pose.position.y += .01
         run_until(lambda: controller.base is not None and controller.base[0] > .005)
         assert controller.base == pytest.approx((.01, 0., 0.))
         depth.data = np.full(noise.shape, 450, dtype='<u2').tobytes()
         run_until(lambda: not controller.active and seen[-1] == (0., 0.))
         assert controller.tracker is None
+        if camera == 'drive':
+            assert actions.count('release') == 1 and not controller.driver.owned
+        elif camera == 'preview':
+            assert not actions and controller.driver is None
         if usb:
             run_until(lambda: commands[-1] == (0, 0, 0))
             assert any(l > 0 and r > 0 and en for l, r, en in commands)
@@ -156,7 +230,7 @@ def test_ros_shadow_end_to_end(mapless, usb, monkeypatch):
             reset = fixture.create_client(Trigger, '/land_air/origin')
             depth.data = np.full(noise.shape, 1500, dtype='<u2').tobytes()
             run_until(lambda: not controller.sensor_issue() and reset.service_is_ready())
-            assert controller.alignment is None and not controller.active
+            assert (camera or controller.alignment is None) and not controller.active
             old = stamped_pose((1., 0., 0.), stamp(), frame)
             response = reset.call_async(Trigger.Request())
             run_until(lambda: response.done() and len(controller.recent) >= 3)
@@ -171,12 +245,19 @@ def test_ros_shadow_end_to_end(mapless, usb, monkeypatch):
             run_until(lambda: response.done() and controller.active)
             run_until(lambda: not controller.active and seen[-1] == (0., 0.), with_pose=False)
             assert 'VIO' in controller.state and controller.tracker is None
+            if camera == 'drive':
+                assert actions.count('acquire') == actions.count('release') == 2
+                assert not controller.driver.owned
+            elif camera == 'preview':
+                assert not actions
             run_until(lambda: not controller.sensor_issue())
             assert controller.alignment is None and not controller.active
         assert not [name for name, _ in fixture.get_topic_names_and_types() if name.startswith('/fmu/in/')]
     finally:
         if usb:
             link.close()
+        if camera == 'drive':
+            controller.driver.close()
         executor.shutdown()
         fixture.destroy_node()
         controller.destroy_node()
