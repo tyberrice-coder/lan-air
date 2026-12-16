@@ -53,10 +53,10 @@ class Status(NamedTuple):
     def stopped(self):
         return bool(self.flags & STILL) and not self.flags & MOVING and self.speed1 == self.speed2 == 0
 
-    def describe(self):
+    def describe(self, name='G4'):
         def value(n):
             return '无反馈' if n == bench.NO_SAMPLE else str(n)
-        return (f'G4 mode={MODES.get(self.mode, "未知")} reason={self.reason} '
+        return (f'{name} mode={MODES.get(self.mode, "未知")} reason={self.reason} '
                 f'{REASONS.get(self.reason, "检查飞控")} flags={self.flags:#04x} fault_id={self.fault_id} '
                 f'折叠={int(bool(self.flags & FOLDED))} SBUS={int(bool(self.flags & SBUS))} '
                 f'停稳={int(self.stopped())} lease={int(bool(self.flags & LEASE))} '
@@ -68,6 +68,7 @@ class Status(NamedTuple):
 class GroundLink(bench.BenchLink):
     """Reuse the strict MAVLink peer, source, channel and monotonic stamp checks."""
     wire_command, wire_report, wire_magic = COMMAND, REPORT, MAGIC
+    label = 'G4'
     wire_response, status_type = RESPONSE, Status
     diagnostics = '，请确认已运行 G4 地面固件'
     recover = '检查急停和飞控'
@@ -77,7 +78,7 @@ class GroundLink(bench.BenchLink):
 
     def check(self, s, reasons=(0,)):
         if self.error or self.closed or not self.version2 or self.armed or self.clock()-self.heartbeat_at >= 2.5:
-            raise RuntimeError(self.error or 'G4 心跳失效或已解锁')
+            raise RuntimeError(self.error or f'{self.label} 心跳失效或已解锁')
         if (not s.flags & DISARMED or s.flags & FAULT or s.fault_id or
                 (reasons is not None and s.reason not in reasons)):
             raise RuntimeError(s.describe())
@@ -89,34 +90,34 @@ class GroundLink(bench.BenchLink):
         while self.clock() < deadline:
             self.poll()
             if self.error or self.closed:
-                raise RuntimeError(self.error or 'G4 USB 已关闭')
+                raise RuntimeError(self.error or f'{self.label} USB 已关闭')
             if self.report is not previous:
                 return self.report
             if self.clock() >= next_query:
                 self._query()
                 next_query = self.clock() + .008
             bench.sleep(.001)
-        raise RuntimeError('G4 状态或命令回执超时')
+        raise RuntimeError(f'{self.label} 状态或命令回执超时')
 
     def exchange(self, s, op, session, seq, left=0, right=0):
         if s is not self.report or (op != HALT and self.clock() - self.received_at >= .100):
             raise RuntimeError('飞控反馈已过期')
         deadline = (self.clock() if op == HALT else self.received_at) + .120
-        data = REQUEST.pack(MAGIC, session, s.epoch, s.stamp, seq, left, right, op)
-        self.mav.tunnel_send(self.sysid, 1, COMMAND, len(data), data.ljust(128, b'\0'))
+        data = REQUEST.pack(self.wire_magic, session, s.epoch, s.stamp, seq, left, right, op)
+        self.mav.tunnel_send(self.sysid, 1, self.wire_command, len(data), data.ljust(128, b'\0'))
         while self.clock() < deadline:
             ack = self.sample(deadline)
             if (ack.session, ack.seq) == (session, seq):
                 if (ack.epoch != s.epoch) != (op in (HALT, SELECT_MANUAL, SELECT_AUTO)):
-                    raise RuntimeError(f'G4 模式未按要求切换。{ack.describe()}')
+                    raise RuntimeError(f'{self.label} 模式未按要求切换。{ack.describe()}')
                 return ack
             # The receive hook replies before the next board control cycle.
             # After a missing drive ACK, the pre-HALT state can be newer than
             # our last sample. Only the matching new STOP receipt ends HALT.
             if op != HALT and (ack.epoch, ack.session, ack.seq) != (s.epoch, s.session, s.seq):
-                raise RuntimeError(f'G4 控制会话或序号不匹配。{ack.describe()}')
+                raise RuntimeError(f'{self.label} 控制会话或序号不匹配。{ack.describe()}')
             bench.sleep(.005)
-        raise RuntimeError('未确认 G4 命令')
+        raise RuntimeError(f'未确认 {self.label} 命令')
 
     def wait_state(self, ack, mode, ready, timeout, reasons):
         deadline = self.clock() + timeout
@@ -140,7 +141,7 @@ class GroundLink(bench.BenchLink):
             self.poll()
             first = self.report
         if first is None:
-            raise RuntimeError('未收到 G4 飞控状态')
+            raise RuntimeError(f'未收到 {self.label} 飞控状态')
         ack = self.exchange(first, HALT, secrets.randbits(64) or 1, 1)
         return self.wait_state(ack, STOP, lambda s: s.stopped() and not s.flags & LEASE,
                                .5, ())

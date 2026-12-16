@@ -1,6 +1,8 @@
 # land-air 地面联调
 
-**当前版本请看 [GROUND4 纯地面免建图操作说明](GROUND4.txt)**。统一用 `bash ground.sh help`。G4 支持 SBUS 和 USB 同时连接，停车切换控制权，D435i 实时避障，RViz 选点。实机需配套独立地面固件。模拟和手推预览均不使用履带输出。
+**尚未安装相机时，使用 [JOG4 履带点动](JOG4.txt)**。配套 CH11-JOG4 固件和 `bash jog.sh`，无需 ROS、建图或相机，支持左右履带单测及四种行驶动作。先执行 `bash jog.sh check` 做离线检查。JOG4 与下方 GROUND4 的 USB 控制协议各自独立。
+
+**安装 D435i 后，使用 [GROUND4 纯地面免建图操作说明](GROUND4.txt)**。统一用 `bash ground.sh help`。G4 支持 SBUS 和 USB 同时连接，停车切换控制权，D435i 实时避障，RViz 选点。实机需配套独立地面固件。模拟和手推预览均不使用履带输出。
 
 ## 历史版本
 

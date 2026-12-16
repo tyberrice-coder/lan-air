@@ -1,5 +1,6 @@
 land-air  |  Jetson 纯地面自主规划与履带接口
-当前纯地面版请直接读同目录 GROUND4.txt，统一运行 bash ground.sh help。
+无相机点动请读 JOG4.txt，配 CH11-JOG4 固件，运行 bash jog.sh help。
+安装相机后自主导航请读 GROUND4.txt，配 CH11-GROUND4 固件，运行 bash ground.sh help。
 以下命令属于历史版本。TAKEOVER.txt 仅适用于 RC3、SOLO3 台架。
 以下是旧版和规划预览说明。仅使用旧 FOLD2 固件时请读 FOLD.txt。
 本文旧版 USB 协议、拨杆授权、usb-probe 和 LAB1 台架说明均不适用 FOLD2。

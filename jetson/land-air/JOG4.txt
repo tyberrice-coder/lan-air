@@ -1,0 +1,121 @@
+land-air  |  JOG4 无相机地面点动
+
+目标    Jetson 直接下发一次短动作，检查 USB、飞控、舵机板、履带方向和停车。
+连接    Jetson USB 主机口 → 飞控 Type-C → 原舵机控制板。SBUS 接收机按原接线选用。
+环境    只需 Python 3、pyserial 和 pymavlink。无需 D435i、OpenVINS、ROS、地图或 RViz。
+范围    人工目视控制。没有定位和避障，不知道实际行驶距离或转角。每次只执行一个动作。
+
+1  准备 Jetson
+
+    git -C ~/lan-air pull --ff-only
+    cd ~/lan-air/jetson/land-air
+    bash jog.sh check
+    bash jog.sh help
+
+check 不打开 USB。正常时显示 OK。上次已装好依赖时无需重复安装。缺依赖才执行
+
+    sudo apt install python3-pip python3-serial python3-lxml
+    /usr/bin/python3 -m pip install --user --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple pymavlink==2.4.50
+
+2  配套地面固件
+
+使用本地交付文件 land-air-CH11-JOG4.px4。GitHub 仅发布 Jetson 代码和本操作说明。
+板型为 Holybro Kakute H7，board_id 1048。未实机验证。原版 CH11 和相机导航用的 GROUND4
+无法响应本入口。若已经刷了 GROUND4，本次需更换板上固件。无需在 Jetson 安装 QGC。
+
+先备份原固件与板上参数。拆下桨叶，断开动力电池、机构动力和 Jetson，物理隔离旋翼动力。
+电脑 QGC 进入载具设置 → 固件。按提示通过数据线直连飞控，选择高级设置 → 自定义固件文件。
+只在板型匹配时选用上面的 .px4。刷写会更换当前板上固件，保留电脑上的原版文件。
+完成后退出 QGC，飞控改接 Jetson。架空履带，支好车架，机臂活动区内无人、无阻挡。
+准备可独立切断驱动和机构动力的物理急停。飞控 USB 和舵机板分别按原设计供电。
+JOG4 无飞行执行器输出。上电会向两侧履带请求零速并检查 1 至 4 号设备。
+位置舵机上电可能自行保持目标，操作时不要把手伸入机构或履带附近。
+
+3  建立连接
+
+    cd ~/lan-air/jetson/land-air
+    bash jog.sh board
+
+此命令只查询。读取到 JOG4 mode=STOP 说明专版协议往返正常。还须确认 reason=0、
+fault_id=0、停稳=1、lease=0、ID1 和 ID2 速度均为 0。若只给飞控供电，舵机可能无反馈。
+串口无法自动选择时用 ls -l /dev/serial/by-id/ 找准设备后设置 LAND_USB_DEV 环境变量。
+仅有 PX4 心跳不能证明 JOG4 固件已运行。不要同时开 QGC、ground.sh drive 或其它串口工具。
+
+无遥控方式    不接接收机时可冷启动。启动后若曾看到接收机信号，失联就退出控制。
+             若主动移除接收机，先停车、切断动力，再在无接收机状态下重启。
+有遥控方式    两端可同时连接。想用 Jetson 时，上电前先设 CH1 和 CH2 回中，CH3 低、CH6 低、
+             CH7 中，保持信号有效。停车时把 CH7 从高档切到中档并保持会申请遥控驾驶，
+             机臂可能自动下折。若已进入 MANUAL，回中、停稳后执行 halt 再申请 auto。
+             Jetson 控制时动杆或离开地面档会撤销接管。恢复信号后需重新申请。
+
+4  选择控制权和折叠
+
+以下逐条执行，检查上一条结果再继续。切换前停稳至少 0.5 秒，若已在 STOP 则可跳过 halt。
+
+    bash jog.sh halt
+    bash jog.sh auto
+
+输入 AUTO 后应为 JETSON。auto 只选择 Jetson 控制，不会自动开车。确认机臂周围安全再执行
+
+    bash jog.sh fold
+
+输入 FOLD，ID3 和 ID4 会按 CH11 地面姿态下折，位置 1141、2959，速度 1000，加速度 50。
+已到位可省略 fold。不读写 ID5，不实现旋翼折叠。位置允差 ±35，须连续静止到位 0.3 秒。
+折叠动作已经下发后，halt 只撤销履带控制，不能保证位置舵机中途停止。必要时独立切断机构动力。
+
+    bash jog.sh board
+
+确认 mode=JETSON、折叠=1、停稳=1、lease=0、reason=0、fault_id=0 后再等至少 0.5 秒。
+
+5  首次架空测试
+
+    bash jog.sh left-track
+
+输入 JOG 并回车，仅左侧短时正转。检查 ID1 的反馈采样峰值应为正，ID2 为 0。
+观察实际履带方向，确认完全停止。等待至少 0.5 秒后再执行
+
+    bash jog.sh right-track
+
+输入 JOG 后右侧短时正转。由于右侧镜像安装，ID1 应为 0，ID2 应为负。
+确认分别正转、指令与机械方向一致、两侧均正常停稳，再架空验证双侧动作。
+下面每行任选一条。不要批量粘贴或循环运行。
+
+    bash jog.sh forward       # 前进      ID1 +200    ID2 -200
+    bash jog.sh back          # 后退      ID1 -200    ID2 +200
+    bash jog.sh left          # 原地左转  ID1 -200    ID2 -200
+    bash jog.sh right         # 原地右转  ID1 +200    ID2 +200
+
+每次都需要现场输入 JOG，不能通过管道预授权。
+动作结束后 JETSON 保留，lease=0，停稳=1，速度为 0。采样峰值是舵机原始反馈，
+不代表真实地速。不同机械负载下反馈值会有偏差。方向不符、卡滞或异常震动时立即断电。
+先验证现场急停，再在平整、封闭、清空人员和障碍的区域单次落地试动，禁止无人值守。
+
+6  停止、切回遥控
+
+点动期间 USB 被独占。本终端按 Ctrl+C 会尝试 HALT，不能依赖第二个终端停车。
+结束或退出后可执行下面第一行并检查 STOP。停稳至少 0.5 秒、确认 SBUS 有效后再按需执行第二行。
+
+    bash jog.sh halt
+    bash jog.sh manual
+
+stop 与 halt 同义。manual 输入 MANUAL 后切至遥控，未折叠时会自动下折，须确保活动空间。
+也可用 CH6 低、CH3 低、CH1/2 回中，CH7 高档保持至少 0.5 秒再回中档保持至少 0.5 秒。
+看到遥控就绪=1 再用原 CH1 转向、CH2 前进。CH7 高档退出。遥控驾驶可持续，限幅 ±200。
+切回 Jetson 先回中并 halt，停稳后重新 auto。无需拔 USB。结束测试时 halt，核对停稳后断电。
+
+7  保护与排错
+
+Jetson 固定指令幅值 200 个原始计数，点动目标约 0.30 秒。飞控从首条运动指令算起，
+到 0.45 秒会撤销本次控制。时间戳授权 150 ms，断流或无效会话会撤销。每次只允许一个方向。
+实际停车还受控制循环、总线延时和车辆惯性影响。飞控断电、舵机断线或通信损坏可能导致
+原有速度被保持。停车未确认时应立即独立断电。不要靠拔 USB 当急停。
+
+reason=2 或 16    核对接收机信号、油门和地面档。
+reason=7 或 8     切断驱动动力，查舵机供电、接线、地址、模式、扭矩和读写应答。
+                  原接口要求 ID1/2 已为速度模式、ID3/4 已为位置模式。程序不写 EEPROM。
+reason=10 或 26   核对超时、控制源变化、速度读回、方向及机械卡滞。
+reason=12 或 19   等机臂到位、履带静止。无法到位时禁止继续。
+异常后先查实际停转，不自动续跑。未收到 LGJ4 时核对板型、固件文件和串口独占。
+
+以后接 D435i 做导航时，请换回对应的 GROUND4 固件并按 GROUND4.txt 重新做标定与预览。
+JOG4 与 GROUND4 协议隔离，jog.sh 不复用自主驾驶标定，ground.sh 也不会驱动 JOG4。
