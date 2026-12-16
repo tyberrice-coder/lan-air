@@ -1,4 +1,6 @@
 land-air  |  Jetson 纯地面自主规划与履带接口
+原版地面档起转值观测与可调幅值点动请读 CH11-USB3.txt，配 CH11-USB3 固件，运行 bash ch11.sh help。
+USB2 兼容原固定幅值 200，仅 USB3 提供 meter 和 --speed。先拆桨、隔离旋翼动力、固定机身、架空履带并准备独立急停。
 保留原版遥控和飞行功能、履带读回、1 秒点动与交接请读 CH11-USB2.txt，配 CH11-USB2 固件，运行 bash ch11.sh help。
 USB1 仅兼容诊断和撤销。新版 stop 禁止 Jetson 再申请，enable 恢复申请资格。
 旧版独立点动请读 JOG4.txt，仅配 CH11-JOG4 固件，运行 bash jog.sh help。

@@ -1,5 +1,9 @@
 # land-air 地面联调
 
+**[CH11-USB3 台架测试](CH11-USB3.txt)**　配套固件为 `land-air-CH11-USB3.px4`。先执行 `bash ch11.sh stop` 禁止 Jetson 动作，再通过 `bash ch11.sh meter` 观察原版地面档的两侧目标值。按目视起转时的实测值设置 `--speed`，限时 1 秒，省略仍为 200。仅在拆桨、隔离旋翼动力、固定机体、架空履带、有独立急停的台架测试。遥控器仍能驱动机构。
+
+## 历史版本与其他模式
+
 **保留原版 CH11 遥控和飞行功能，使用 [CH11-USB2](CH11-USB2.txt)**。配套固件为 `land-air-CH11-USB2.px4`。先看操作说明，运行 `bash ch11.sh check` 离线自检，再用 `board`、`rc`、`probe` 和 `tracks` 检查。单次点动 1 秒，`stop` 锁住后续 Jetson 动作，`enable` 恢复申请资格。未解锁时机构也能动作，请先拆桨、隔离旋翼动力、架空履带，准备独立断电。旧版 USB1 仅保留诊断和撤销兼容。
 
 旧版 [JOG4 履带点动](JOG4.txt) 仅配 CH11-JOG4 固件和 `bash jog.sh`。不同版本的固件和控制命令不能混用。

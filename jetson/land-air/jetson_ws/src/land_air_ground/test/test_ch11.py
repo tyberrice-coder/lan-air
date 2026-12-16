@@ -24,7 +24,7 @@ class Peer:
         self.pending_beat = None
         self.owner = self.phase = self.kind = self.acks = 0
         self.manual = int(fault == 'manual')
-        self.frames = 0
+        self.frames = self.amount = 0
         self.rc = 0 if fault == 'no-rc' else 1
         if fault == 'busy':
             self.phase, self.owner = 3, 42
@@ -66,8 +66,12 @@ class Peer:
                 self.rx.extend(frame)
             return len(data)
         assert msg.get_type() == 'TUNNEL'
-        assert (msg.target_system, msg.target_component, msg.payload_type, msg.payload_length) == (1, 1, 0xca91, 21)
         magic, ticket, stamp, op = struct.unpack_from('<4sQQB', bytes(msg.payload))
+        extended = self.fault.startswith('usb3') and 4 <= op <= 9
+        assert (msg.target_system, msg.target_component, msg.payload_type) == (1, 1, 0xca91)
+        assert msg.payload_length == (23 if extended else 21)
+        if extended:
+            self.amount, = struct.unpack_from('<H', bytes(msg.payload), 21)
         assert magic == b'CJ11' and ticket and stamp == (0 if op <= 1 else self.stamp)
         self.ops.append(op)
         pending = 0
@@ -117,7 +121,12 @@ class Peer:
                              self.phase, reason, self.rc, self.kind, self.acks)
         if self.fault != 'legacy':
             result += struct.pack('<BBHB', self.manual, 1, self.frames, pending)
-            result += struct.pack('<BBhhh', 1, 1, 0, 0, -32768) * 2
+            if self.fault.startswith('usb3'):
+                observed = 50 if self.fault == 'usb3-moving' else 0
+                result += struct.pack('<BBhhhhh', 1, 1, 0, observed, -32768, 345, 456) * 2
+                result += struct.pack('<hhH', 0, 0, self.amount)
+            else:
+                result += struct.pack('<BBhhh', 1, 1, 0, 0, -32768) * 2
         reply = self.mav.tunnel_encode(42, 191, 0xca84 if self.fault == 'old' else 0xca92,
                                        len(result), result.ljust(128, b'\0'))
         self.rx.extend(reply.pack(self.mav))
@@ -126,13 +135,13 @@ class Peer:
 
 @unittest.skipIf(common is None, 'pymavlink required for in-memory wire checks')
 class TestCH11(unittest.TestCase):
-    def call(self, peer, name, answer='JOG', tty=True):
+    def call(self, peer, name, answer='JOG', tty=True, speed=None):
         client = c.Client(peer, clock=lambda: peer.now)
         with patch.object(c, 'sleep', peer.step), patch.object(sys.stdin, 'isatty', return_value=tty), \
                 patch('builtins.input', side_effect=answer if callable(answer) else None,
                       return_value=answer), contextlib.redirect_stdout(io.StringIO()):
             try:
-                return client.action(name)
+                return client.action(name, speed)
             finally:
                 client.close()
 
@@ -169,6 +178,42 @@ class TestCH11(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'USB2'):
             self.call(peer, 'forward')
         self.assertEqual(peer.ops, [0])
+
+    def test_usb3_jog_speed_and_inspection(self):
+        for amount in (1, 200, 1000, 2500):
+            peer = Peer('usb3')
+            result = self.call(peer, 'forward', speed=amount)
+            self.assertEqual(peer.ops[:7 if amount > 200 else 5],
+                             [0, 0] + ([12, 0] if amount > 200 else []) + [2, 0, 6])
+            self.assertEqual(peer.amount, amount)
+            self.assertEqual(result.amount, amount)
+            self.assertEqual(result.wheels[1].last, 456)
+        self.assertEqual(self.call(Peer('usb3'), 'forward').amount, 200)
+        peer = Peer('usb3-moving')
+        with self.assertRaisesRegex(RuntimeError, '静止'):
+            self.call(peer, 'forward', speed=1000)
+        self.assertEqual(peer.ops, [0, 0, 12, 0])
+
+    def test_usb3_only_and_validation(self):
+        for name, amount in (('fold', 1000), ('forward', 0), ('forward', 2501), ('forward', True)):
+            peer = Peer('usb3')
+            with self.assertRaises(ValueError):
+                self.call(peer, name, speed=amount)
+            self.assertEqual(peer.ops, [])
+        for name, amount in (('meter', None), ('forward', 1000)):
+            peer = Peer()
+            with self.assertRaisesRegex(RuntimeError, 'USB3'):
+                self.call(peer, name, speed=amount)
+            self.assertEqual(peer.ops, [0])
+        peer = Peer('usb3')
+        with self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.call(peer, 'meter')
+        self.assertEqual(peer.ops, [0])
+        peer = Peer('usb3')
+        peer.manual = 1
+        self.call(peer, 'meter')
+        self.assertEqual(set(peer.ops), {0})
+        self.assertGreaterEqual(peer.now, 16.)
 
     def test_one_action(self):
         actions = ('fold', 'left-track', 'right-track', 'forward', 'back', 'left', 'right')
@@ -246,5 +291,5 @@ class TestCH11(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    print('CH11-USB2 离线模拟检查，不打开串口。', flush=True)
+    print('CH11-USB3 离线模拟检查，不打开串口。', flush=True)
     unittest.main()

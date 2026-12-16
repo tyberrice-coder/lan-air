@@ -1,4 +1,4 @@
-"""CH11-USB2, one confirmed ground action at a time. USB1 supports diagnostics only."""
+"""CH11-USB3, one confirmed ground action at a time. USB1 supports diagnostics only."""
 import argparse
 import select
 import secrets
@@ -17,6 +17,8 @@ COMMAND, REPORT = 0xCA91, 0xCA92
 REQUEST = struct.Struct('<4sQQB')
 LEGACY = struct.Struct('<4sQQQBBBBB')
 RESPONSE = struct.Struct('<4sQQQ7BHB' + 'BBhhh' * 2)
+USB3 = struct.Struct('<4sQQQ7BHB' + 'BBhhhhh' * 2 + 'hhH')
+MAX_SPEED = 2500
 QUERY, STOP, CLAIM, KEEP, ENABLE, INSPECT = 0, 1, 2, 10, 11, 12
 ACTIONS = {'fold': 3, 'left-track': 4, 'right-track': 5,
            'forward': 6, 'back': 7, 'left': 8, 'right': 9}
@@ -36,12 +38,15 @@ class Wheel(NamedTuple):
     goal: int
     speed: int
     peak: int
+    first: int = -32768
+    last: int = -32768
 
     def describe(self, index):
         if self.speed == -32768:
             return f'ID{index} 未取得有效读回'
         peak = '' if self.peak == -32768 else f' 实速峰值={self.peak}'
-        return f'ID{index} 模式={self.mode} 扭矩使能={self.torque} 目标速度={self.goal} 实速={self.speed}{peak}'
+        positions = '' if self.first == -32768 else f' 位置采样={self.first}→{self.last}'
+        return f'ID{index} 模式={self.mode} 扭矩使能={self.torque} 目标速度={self.goal} 实速={self.speed}{peak}{positions}'
 
 
 class State(NamedTuple):
@@ -58,9 +63,12 @@ class State(NamedTuple):
     frames: int = 0
     pending: int = 0
     wheels: tuple = ()
+    rc_left: int = -32768
+    rc_right: int = -32768
+    amount: int = -1
 
     def describe(self):
-        version = 1 if self.manual < 0 else 2
+        version = 3 if self.amount >= 0 else (1 if self.manual < 0 else 2)
         path = ('旧版无法验证交回' if version == 1 else
                 f'Jetson禁止={self.manual} {ROUTES[self.route]} 遥控处理计数={self.frames}')
         return (f'CH11-USB{version} phase={self.phase} {PHASES[self.phase]} '
@@ -98,6 +106,7 @@ def confirm(name, guard=None):
 
 
 class Client(UsbBridge):
+    amount = 200
     guard = None
     armed = None
     ticket = 0
@@ -109,7 +118,7 @@ class Client(UsbBridge):
         self.port.close()
 
     def send(self, *args):
-        raise RuntimeError('CH11-USB1 不提供连续车速接口')
+        raise RuntimeError('CH11 不提供连续车速接口')
 
     def _receive(self, msg):
         if (msg.get_srcSystem(), msg.get_srcComponent()) != (self.sysid, 1):
@@ -120,12 +129,14 @@ class Client(UsbBridge):
             return
         if (not self.version2 or msg.get_type() != 'TUNNEL' or msg.get_msgbuf()[0] != 0xFD
                 or (msg.target_system, msg.target_component) != (HOST_SYS, HOST_COMP)
-                or msg.payload_type != REPORT or msg.payload_length not in (LEGACY.size, RESPONSE.size)):
+                or msg.payload_type != REPORT or msg.payload_length not in (LEGACY.size, RESPONSE.size, USB3.size)):
             return
-        fmt = LEGACY if msg.payload_length == LEGACY.size else RESPONSE
+        fmt = {LEGACY.size: LEGACY, RESPONSE.size: RESPONSE, USB3.size: USB3}[msg.payload_length]
         magic, *fields = fmt.unpack_from(bytes(msg.payload))
         if fmt is LEGACY:
             state = State(*fields)
+        elif fmt is USB3:
+            state = State(*fields[:12], (Wheel(*fields[12:19]), Wheel(*fields[19:26])), *fields[26:])
         else:
             state = State(*fields[:12], (Wheel(*fields[12:17]), Wheel(*fields[17:])))
         if magic != MAGIC or not self.ticket or state.ticket != self.ticket or not state.stamp:
@@ -195,6 +206,8 @@ class Client(UsbBridge):
             challenge = previous.stamp
         self.sent = started
         body = REQUEST.pack(MAGIC, self.ticket, challenge, op)
+        if 4 <= op <= 9 and previous.amount >= 0:
+            body += struct.pack('<H', self.amount)
         self.mav.tunnel_send(self.sysid, 1, COMMAND, len(body), body.ljust(128, b'\0'))
         deadline = started + (.120 if control else .5)
         while self.clock() < deadline:
@@ -250,6 +263,7 @@ class Client(UsbBridge):
         end = self.clock() + 2.0
         while True:
             if (state.owner != self.ticket or state.kind != kind or state.reason
+                    or (4 <= kind <= 9 and state.amount >= 0 and state.amount != self.amount)
                     or state.rc == 2 or state.phase not in (ACTIVE, ENDING, DONE)):
                 raise RuntimeError('动作未正常完成。' + state.describe() + ' ' + state.feedback())
             if state.phase == DONE:
@@ -259,7 +273,57 @@ class Client(UsbBridge):
             sleep(max(0., self.sent + .040 - self.clock()))
             state = self._exchange(KEEP if state.phase == ACTIVE else QUERY, True)
 
-    def action(self, name):
+    def _inspect(self):
+        s = self._exchange(INSPECT, True)
+        if s.pending != 3:
+            raise RuntimeError('飞控未接受读回请求。' + s.describe())
+        deadline = self.clock() + 3.
+        while s.pending and self.clock() < deadline:
+            sleep(.06)
+            s = self._exchange(QUERY, True)
+        if s.pending or s.phase not in FREE or s.manual < 0:
+            raise RuntimeError('读回未完成。' + s.describe())
+        return s
+
+    def _meter(self, state):
+        if state.amount < 0:
+            raise RuntimeError('meter 需要 CH11-USB3 固件')
+        if state.manual != 1:
+            raise RuntimeError('请先执行 bash ch11.sh stop 禁止 Jetson 申请动作')
+        print('15 秒只读观察。保持 CH1 居中，履带架空，CH2 轻推至目视刚转即回中。', flush=True)
+        start = last_new = self.clock()
+        last_frame, pair = state.frames, None
+        seen_motion = False
+        while self.clock() - start < 15.:
+            sleep(.06)
+            state = self._exchange(QUERY, True)
+            if (state.manual != 1 or state.rc != 1 or state.phase not in FREE or
+                    state.reason not in (0, 5) and state.phase == IDLE):
+                raise RuntimeError('遥控输入或控制状态不满足观测条件。' + state.describe())
+            if state.frames != last_frame and state.route == 1:
+                last_new, last_frame = self.clock(), state.frames
+                current = (state.rc_left, state.rc_right)
+                if -32768 in current:
+                    raise RuntimeError('原版当前不在地面档')
+                if current != pair:
+                    pair = current
+                    straight = pair[0] == -pair[1]
+                    hint = f'直行幅值={abs(pair[0])}' if straight else '非直行'
+                    print(f'{last_new-start:5.2f}s  原版目标 ID1={pair[0]:+d} ID2={pair[1]:+d} {hint}', flush=True)
+                    seen_motion |= straight and pair[0] != 0
+            if self.clock() - last_new > 1.5:
+                raise RuntimeError('原版没有持续处理新遥控帧，停止观测')
+        if pair != (0, 0):
+            raise RuntimeError('最后一次原版目标非零，请立即回中并确认停转')
+        if not seen_motion:
+            print('未观察到非零直行目标。')
+        print('观测结束。只记录指令，不自动判定起转，不解除 Jetson 禁止。')
+        return state
+
+    def action(self, name, speed=None):
+        if speed is not None and (not 4 <= ACTIONS.get(name, 0) <= 9 or type(speed) is not int or not 1 <= speed <= MAX_SPEED):
+            raise ValueError('--speed 仅用于履带点动，范围 1 至 2500')
+        self.amount = 200 if speed is None else speed
         deadline = self.clock() + 6.
         while not self.error and self.clock() - self.heartbeat_at >= 2.5 and self.clock() < deadline:
             if self.guard:
@@ -275,6 +339,8 @@ class Client(UsbBridge):
             return first
         if first.manual < 0 and name != 'probe':
             raise RuntimeError('检测到 USB1。1 秒点动、权限锁和转速回读需要 CH11-USB2 固件')
+        if speed is not None and first.amount < 0:
+            raise RuntimeError('--speed 需要 CH11-USB3，未发动作')
         if name != 'probe':
             first.check_idle()
         if name == 'enable':
@@ -283,19 +349,14 @@ class Client(UsbBridge):
                 raise RuntimeError('未允许申请。' + s.describe())
             return s
         if name == 'tracks':
-            s = self._exchange(INSPECT, True)
-            if s.pending != 3:
-                raise RuntimeError('飞控未接受读回请求。' + s.describe())
-            deadline = self.clock() + 3.
-            while s.pending and self.clock() < deadline:
-                sleep(.06)
-                s = self._exchange(QUERY, True)
-            if s.pending or s.phase not in FREE or s.manual < 0:
-                raise RuntimeError('读回未完成。' + s.describe())
-            return s
+            return self._inspect()
+        if name == 'meter':
+            return self._meter(first)
         if name != 'probe' and first.manual:
             raise RuntimeError('stop 已禁止 Jetson 动作。确认需要恢复申请后再执行 bash ch11.sh enable')
         print(first.describe(), flush=True)
+        if 4 <= ACTIONS.get(name, 0) <= 9:
+            print(f'本次速度幅值={self.amount}，限时 1 秒。', flush=True)
         confirm(name, self.guard)
         wait = self._after_confirmation()
         current = self._exchange(QUERY, True)
@@ -303,10 +364,15 @@ class Client(UsbBridge):
             print(f'确认后 {wait:.3f} 秒收到新 PX4 MAVLink 2 心跳，二次查询成功。未申请控制，未发动作。')
             return current
         current.check_idle()
-        if current.manual != 0:
+        if current.manual != 0 or (current.amount >= 0) != (first.amount >= 0):
             raise RuntimeError('未确认 USB2 授权，未发送动作')
         if current.rc != first.rc:
             raise RuntimeError('确认期间控制状态改变。' + current.describe())
+        if self.amount > 200:
+            checked = self._inspect()
+            if (checked.amount < 0 or checked.rc != first.rc or checked.manual != 0 or
+                    any(w.mode != 1 or w.torque != 1 or w.goal != 0 or w.speed != 0 for w in checked.wheels)):
+                raise RuntimeError('未确认两侧速度模式、使能及静止，未发动作。' + checked.feedback())
         try:
             return self._perform(ACTIONS[name])
         except BaseException:
@@ -323,8 +389,12 @@ def interrupted(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=['board', 'rc', 'probe', 'tracks', 'stop', 'enable', *ACTIONS])
-    name = parser.parse_args().action
+    parser.add_argument('action', choices=['board', 'rc', 'probe', 'tracks', 'meter', 'stop', 'enable', *ACTIONS])
+    parser.add_argument('--speed', type=int)
+    args = parser.parse_args()
+    name = args.action
+    if args.speed is not None and (not 4 <= ACTIONS.get(name, 0) <= 9 or not 1 <= args.speed <= MAX_SPEED):
+        parser.error('--speed 仅用于履带点动，范围 1 至 2500')
     if name == 'rc':
         from .rc_check import main as diagnose, CH11RadioCheck
         return diagnose(CH11RadioCheck)
@@ -336,7 +406,7 @@ def main():
             try:
                 guard.check_port(client.port.port)
                 client.guard = guard
-                state = client.action(name)
+                state = client.action(name, args.speed)
                 print(state.describe(), '飞控已解锁' if client.armed else '飞控未解锁')
                 if name == 'enable':
                     print('允许 Jetson 申请单次动作。没有接管，没有发动作。')
@@ -363,7 +433,7 @@ def main():
             finally:
                 client.close()
     except (KeyboardInterrupt, EOFError, ImportError, OSError, RuntimeError, ValueError) as exc:
-        if name in ('board', 'probe', 'tracks'):
+        if name in ('board', 'probe', 'tracks', 'meter'):
             sys.exit(f'CH11 {name} 未完成。{exc} 本次仅作只读检查。')
         sys.exit(f'CH11 {name} 未完成。{exc} 请核实实机，未停立即独立断电。')
 
