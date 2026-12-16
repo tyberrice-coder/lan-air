@@ -1,4 +1,4 @@
-"""CH11-USB4, one confirmed ground action at a time. USB1 supports diagnostics only."""
+"""CH11-USB5, one confirmed ground action at a time. USB1 supports diagnostics only."""
 import argparse
 import select
 import secrets
@@ -19,6 +19,10 @@ LEGACY = struct.Struct('<4sQQQBBBBB')
 RESPONSE = struct.Struct('<4sQQQ7BHB' + 'BBhhh' * 2)
 USB3 = struct.Struct('<4sQQQ7BHB' + 'BBhhhhh' * 2 + 'hhH')
 USB4 = struct.Struct(USB3.format + 'H')
+USB5 = struct.Struct(USB4.format + 'H')
+API5 = 0x0501
+CAL = {'forward': 14, 'left': 15, 'right': 16}
+AMOUNTS = (1000, 1500, 2000, 2500)
 FIXED = 13
 MAX_SPEED = 2500
 QUERY, STOP, CLAIM, KEEP, ENABLE, INSPECT = 0, 1, 2, 10, 11, 12
@@ -69,9 +73,10 @@ class State(NamedTuple):
     rc_right: int = -32768
     amount: int = -1
     run_ms: int = -1
+    api: int = 0
 
     def describe(self):
-        version = 4 if self.run_ms >= 0 else 3 if self.amount >= 0 else (1 if self.manual < 0 else 2)
+        version = 5 if self.api == API5 else 4 if self.run_ms >= 0 else 3 if self.amount >= 0 else (1 if self.manual < 0 else 2)
         path = ('旧版无法验证交回' if version == 1 else
                 f'Jetson禁止={self.manual} {ROUTES[self.route]} 遥控处理计数={self.frames}')
         return (f'CH11-USB{version} phase={self.phase} {PHASES[self.phase]} '
@@ -87,7 +92,7 @@ class State(NamedTuple):
             raise RuntimeError('接管条件不满足。' + self.describe())
 
 
-def confirm(name, guard=None):
+def confirm(name, guard=None, *, calibration=''):
     def read(prompt):
         if guard is None:
             return input(prompt)
@@ -97,6 +102,12 @@ def confirm(name, guard=None):
             guard.check()
             if sys.stdin in ready:
                 return input()
+    if name == 'calibrate':
+        if not calibration or not sys.stdin.isatty() or read(
+                f'单次 {calibration}，3 秒。确认已拆桨、隔离旋翼动力、机臂下折到位、遥控回中、'
+                '独立急停在手、履带架空或场地已清空。输入 RUN3 > ') != 'RUN3':
+            raise RuntimeError('已取消标定')
+        return
     if name == 'fixed':
         if not sys.stdin.isatty() or read(
                 '仅一次，前进幅值 1000，持续 3 秒。确认已拆桨、隔离旋翼动力、机臂下折到位、'
@@ -138,13 +149,13 @@ class Client(UsbBridge):
             return
         if (not self.version2 or msg.get_type() != 'TUNNEL' or msg.get_msgbuf()[0] != 0xFD
                 or (msg.target_system, msg.target_component) != (HOST_SYS, HOST_COMP)
-                or msg.payload_type != REPORT or msg.payload_length not in (LEGACY.size, RESPONSE.size, USB3.size, USB4.size)):
+                or msg.payload_type != REPORT or msg.payload_length not in (LEGACY.size, RESPONSE.size, USB3.size, USB4.size, USB5.size)):
             return
-        fmt = {LEGACY.size: LEGACY, RESPONSE.size: RESPONSE, USB3.size: USB3, USB4.size: USB4}[msg.payload_length]
+        fmt = {LEGACY.size: LEGACY, RESPONSE.size: RESPONSE, USB3.size: USB3, USB4.size: USB4, USB5.size: USB5}[msg.payload_length]
         magic, *fields = fmt.unpack_from(bytes(msg.payload))
         if fmt is LEGACY:
             state = State(*fields)
-        elif fmt in (USB3, USB4):
+        elif fmt in (USB3, USB4, USB5):
             state = State(*fields[:12], (Wheel(*fields[12:19]), Wheel(*fields[19:26])), *fields[26:])
         else:
             state = State(*fields[:12], (Wheel(*fields[12:17]), Wheel(*fields[17:])))
@@ -154,7 +165,7 @@ class Client(UsbBridge):
             if state.stamp < self.report.stamp:
                 self.error = '飞控时钟回退'
             return
-        if (state.phase >= len(PHASES) or state.reason >= len(REASONS)
+        if ((fmt is USB5 and state.api != API5) or state.phase >= len(PHASES) or state.reason >= len(REASONS)
                 or state.rc >= len(RADIO) or state.acks & ~63 or state.manual > 1
                 or state.route >= len(ROUTES) or state.pending > 3):
             self.error = '飞控回包字段无效'
@@ -200,7 +211,7 @@ class Client(UsbBridge):
             sleep(.005)
         raise RuntimeError('确认后 2.5 秒内未收到新的 PX4 心跳，未申请控制，未发送动作')
 
-    def _exchange(self, op, control=False, *, fixed_enable=False):
+    def _exchange(self, op, control=False, *, fixed_enable=False, planned=None):
         # One request in flight. Do not replay motion on a missed reply.
         self.poll()
         previous = self.report
@@ -215,7 +226,15 @@ class Client(UsbBridge):
             challenge = previous.stamp
         self.sent = started
         body = REQUEST.pack(MAGIC, self.ticket, challenge, op)
-        if fixed_enable or op == FIXED:
+        if planned is not None or op in CAL.values():
+            if ((planned is not None and (op != ENABLE or planned not in CAL.values()))
+                    or fixed_enable or not control or previous.api != API5
+                    or previous.manual != 1 or previous.rc != 1 or self.amount not in AMOUNTS):
+                raise RuntimeError('USB5 单次标定授权、方向或幅值无效')
+            body += struct.pack('<H', self.amount)
+            if planned is not None:
+                body += struct.pack('B', planned)
+        elif fixed_enable or op == FIXED:
             if ((fixed_enable and op != ENABLE) or not control or self.amount != 1000 or
                     previous.run_ms < 0 or previous.manual != 1 or previous.rc != 1):
                 raise RuntimeError('USB4 单次授权或幅值无效')
@@ -258,12 +277,14 @@ class Client(UsbBridge):
                 raise RuntimeError('Jetson 已禁止，尚未确认原版接收新帧。' + state.describe())
         return state
 
-    def _perform(self, kind):
+    def _perform(self, kind, on_zero=None):
+        timed = kind == FIXED or kind in CAL.values()
         state = self._exchange(CLAIM, True)
         end = self.clock() + 2.5
         while True:
             if (state.owner != self.ticket or state.phase not in (WAIT, READY) or
-                    (kind == FIXED and (state.rc != 1 or state.manual != 1 or state.run_ms != 0))):
+                    (kind in CAL.values() and state.api != API5) or
+                    (timed and (state.rc != 1 or state.manual != 1 or state.run_ms != 0))):
                 raise RuntimeError('接管未确认。' + state.describe())
             if state.phase == READY:
                 if state.reason or state.rc == 2:
@@ -275,14 +296,22 @@ class Client(UsbBridge):
             state = self._exchange(QUERY, True)
 
         state = self._exchange(kind, True)
-        end = self.clock() + (4.3 if kind == FIXED else 2.0)
+        end = self.clock() + (4.3 if timed else 2.0)
+        last_active = self.sent
         while True:
             if (state.owner != self.ticket or state.kind != kind or state.reason
-                    or (kind == FIXED and (state.rc != 1 or state.manual != 1
-                                           or state.run_ms < 0 or state.amount != 1000))
+                    or (kind in CAL.values() and state.api != API5)
+                    or (timed and (state.rc != 1 or state.manual != 1
+                                   or state.run_ms < 0 or state.amount != self.amount))
                     or (4 <= kind <= 9 and state.amount >= 0 and state.amount != self.amount)
                     or state.rc == 2 or state.phase not in (ACTIVE, ENDING, DONE)):
                 raise RuntimeError('动作未正常完成。' + state.describe() + ' ' + state.feedback())
+            if state.phase == ACTIVE:
+                last_active = self.sent
+            elif on_zero is not None and state.run_ms > 0:
+                # First observation of the board starting the zero-speed sequence.
+                on_zero(self.clock() - last_active)
+                on_zero = None
             if state.phase == DONE:
                 return state
             if self.clock() >= end:

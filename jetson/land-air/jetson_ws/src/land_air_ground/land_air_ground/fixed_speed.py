@@ -1,4 +1,4 @@
-"""USB4 single forward measurement. Motion is never retried or chained."""
+"""USB4/5 single timed measurement. Motion is never retried or chained."""
 import argparse
 from datetime import datetime
 from pathlib import Path
@@ -10,9 +10,12 @@ import time
 from . import ch11, speed_cal
 
 
-def idle(client, state):
+def idle(client, state, completed=None):
     deadline = client.clock() + 2.6
     while state.phase in (ch11.DONE, ch11.ABORTED):
+        if completed and (state.phase == ch11.ABORTED or state.reason or state.rc != 1 or
+                          state.manual != 1 or (state.route == 1 and (state.rc_left or state.rc_right))):
+            raise RuntimeError('交回期间发生遥控干预或状态异常，本趟弃用')
         if client.clock() >= deadline:
             raise RuntimeError('原版控制未恢复空闲')
         time.sleep(.07)
@@ -22,48 +25,90 @@ def idle(client, state):
     speed_cal.check_state(state, True)
 
 
-def verify(state):
-    if (state.phase != ch11.DONE or state.kind != ch11.FIXED or state.reason or
-            state.amount != 1000 or state.manual != 1 or state.rc != 1 or
+def parked(client, api):
+    """Use a new INSPECT operation for each sample. Never accept a nonzero speed."""
+    consecutive = 0
+    for attempt in range(6):
+        if attempt:
+            time.sleep(.12)
+        first = client.action('board')
+        speed_cal.check_state(first, True)
+        if first.api != api or first.run_ms < 0:
+            raise RuntimeError('停稳检查时设备版本发生变化')
+        s = client._inspect()
+        speed_cal.check_state(s, True)
+        if (s.api != api or s.run_ms < 0 or len(s.wheels) != 2 or
+                any((w.mode, w.torque, w.goal) != (1, 1, 0) or abs(w.speed) > 50
+                    for w in s.wheels)):
+            raise RuntimeError('模式、扭矩、目标或速度异常，停止测试。' + s.feedback())
+        if any(w.speed for w in s.wheels):
+            consecutive = 0
+            print('回读未静止，仅复查，不重发动作。' + s.feedback(), flush=True)
+        else:
+            consecutive += 1
+            if consecutive == 2:
+                print('连续两次新回读均为零。' + s.feedback(), flush=True)
+                return s
+    raise RuntimeError('未连续两次读到两侧目标与实速为 0，请核实停转')
+
+
+SIGNS = {ch11.FIXED: (1, -1), ch11.CAL['forward']: (1, -1),
+         ch11.CAL['left']: (-1, -1), ch11.CAL['right']: (1, 1)}
+LABELS = {'forward': '直行', 'left': '原地左转', 'right': '原地右转'}
+
+
+def verify(state, op=ch11.FIXED, speed=1000):
+    if (state.phase != ch11.DONE or state.kind != op or state.reason or
+            state.amount != speed or state.manual != 1 or state.rc != 1 or
+            (op != ch11.FIXED and state.api != ch11.API5) or
             not 3000 <= state.run_ms <= 3120 or state.acks & 15 != 15 or len(state.wheels) != 2):
         raise RuntimeError('未确认完整的 3 秒指令与两侧停车应答。' + state.describe())
-    for w, sign in zip(state.wheels, (1, -1)):
-        if ((w.mode, w.torque, w.goal) != (1, 1, sign * 1000) or
-                w.peak == -32768 or w.peak * sign <= 0):
-            raise RuntimeError('两侧方向、目标或转速峰值异常。' + state.feedback())
+    for w, sign in zip(state.wheels, SIGNS[op]):
+        if ((w.mode, w.torque, w.goal) != (1, 1, sign * speed) or
+                w.peak == -32768 or w.peak * sign <= 0 or w.speed == -32768 or w.speed * sign <= 0):
+            raise RuntimeError('两侧方向、目标或转速异常。' + state.feedback())
 
 
-def measure(client):
+def measure(client, *, kind=None, speed=1000, on_zero=None):
+    op = ch11.FIXED if kind is None else ch11.CAL[kind]
+    if type(speed) is not int or speed not in ch11.AMOUNTS or (kind is None and speed != 1000):
+        raise ValueError('幅值无效')
     first = client.action('board')
+    if kind is not None and first.api != ch11.API5:
+        raise RuntimeError('全套标定需要 CH11-USB5，旧版仅查询，未发动作')
     if first.run_ms < 0:
-        raise RuntimeError('需要 CH11-USB4 固件，旧版仅查询，未发动作')
+        raise RuntimeError('需要 CH11-USB4 或 USB5，旧版仅查询，未发动作')
     client._check(True)
     first.check_idle()
     if first.rc != 1:
         raise RuntimeError('请确认有效遥控、地面档、低油门和回中')
     idle(client, client.stop(verify=True))
     print('标好车身起点。确认后会自动起步，无需推杆。Ctrl+C 尝试中止，未停立即独立断电。', flush=True)
-    ch11.confirm('fixed', client.guard)
+    if kind is None:
+        ch11.confirm('fixed', client.guard)
+    else:
+        ch11.confirm('calibrate', client.guard, calibration=f'{LABELS[kind]}，幅值 {speed}')
     client._after_confirmation()
-    checked = speed_cal.inspect(client)
-    if checked.run_ms < 0:
-        raise RuntimeError('未确认 USB4 回读')
-    # Keep the inspection ticket. A normal ch11 enable would unlock unrelated actions.
-    client.amount = 1000
+    parked(client, first.api)
+    # Keep the last inspection ticket. A normal enable would unlock unrelated actions.
+    client.amount = speed
     try:
-        grant = client._exchange(ch11.ENABLE, True, fixed_enable=True)
+        if kind is None:
+            grant = client._exchange(ch11.ENABLE, True, fixed_enable=True)
+        else:
+            grant = client._exchange(ch11.ENABLE, True, planned=op)
         speed_cal.check_state(grant, True)
-        if grant.run_ms != 65535:
+        if grant.run_ms != 65535 or grant.api != first.api:
             raise RuntimeError('未取得单次标定许可')
-        finished = client._perform(ch11.FIXED)
+        finished = client._perform(op, on_zero=on_zero)
     finally:
-        # This STOP has its own ticket and ignores a triggered local CancelGuard.
         stopped = client.stop(verify=True)
-    verify(finished)
+    verify(finished, op, speed)
     print(f'飞控计时 {finished.run_ms} ms，已请求停车。核实实车已停止。', flush=True)
-    idle(client, stopped)
-    if speed_cal.inspect(client).run_ms < 0:
-        raise RuntimeError('未确认 USB4 停车回读')
+    idle(client, stopped, completed=finished)
+    final = parked(client, first.api)
+    if first.api == ch11.API5 and final.run_ms != finished.run_ms:
+        raise RuntimeError('交回遥控后计时记录失效，可能有遥控干预，请弃用本趟')
     return finished
 
 
