@@ -1,4 +1,4 @@
-"""Offline fixtures for the tape and timed calibration methods. No serial device."""
+"""Offline fixtures for the fixed, tape and timed calibration methods. No serial device."""
 import contextlib
 import io
 from pathlib import Path
@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from land_air_ground import speed_cal as c
+from land_air_ground import fixed_speed as fixed, speed_cal as c
 
 
 def series(values):
@@ -119,6 +119,58 @@ class TestSpeed(unittest.TestCase):
                 self.assertIn('summary.csv', z.namelist())
                 self.assertNotIn('trace-rejected.csv',z.namelist())
             self.assertEqual(len(c.report(folder)),1)
+
+
+class TestFixed(unittest.TestCase):
+    @staticmethod
+    def result():
+        wheel = c.ch11.Wheel
+        return c.ch11.State(23, 12345, 23, c.ch11.DONE, 0, 1, c.ch11.FIXED, 15,
+                            manual=1, wheels=(wheel(1, 1, 1000, 990, 1010),
+                                              wheel(1, 1, -1000, -980, -1050)),
+                            amount=1000, run_ms=3000)
+
+    def test_requires_duration_and_feedback(self):
+        state = self.result()
+        fixed.verify(state)
+        left, right = state.wheels
+        for diff in (dict(phase=c.ch11.ABORTED), dict(kind=6), dict(acks=7),
+                     dict(manual=0), dict(rc=2), dict(amount=999), dict(run_ms=2999),
+                     dict(run_ms=3121), dict(run_ms=65535), dict(wheels=()),
+                     dict(wheels=(left, right._replace(peak=-32768))),
+                     dict(wheels=(left._replace(peak=0), right)),
+                     dict(wheels=(left, right._replace(peak=123))),
+                     dict(wheels=(left, right._replace(goal=1000)))):
+            with self.subTest(diff=diff), self.assertRaises(RuntimeError):
+                fixed.verify(state._replace(**diff))
+
+    def test_skip_and_save(self):
+        with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(tmp)/'floor1'
+            folder.mkdir()
+            for answer in ([''], ['25', 'n']):
+                with patch('builtins.input', side_effect=answer):
+                    fixed.record(folder, 'skip', self.result())
+            self.assertFalse(list(folder.iterdir()))
+            with patch('builtins.input', side_effect=['nan', '0', '60', 'y']):
+                fixed.record(folder, 'one', self.result())
+            trials = c.report(folder)
+            self.assertEqual(len(trials), 1)
+            row = trials[0]
+            self.assertAlmostEqual(row['speed_mps'], .2)
+            self.assertEqual(row['method'], 'fixed3')
+            self.assertEqual(row['run_ms'], 3000)
+            self.assertEqual(len(list(c.groups([row, c.timed(1000, 60, 3), tape([1000]*40)]))), 3)
+            c.pack(folder, trials)
+            with ZipFile(folder.parent/'floor1-review.zip') as z:
+                self.assertIn('trial-one.json', z.namelist())
+
+    def test_explicit_value_before_open(self):
+        with patch.object(c.ch11.Client, 'open') as opened, contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ['1001'], ['1000', '1000'], ['1000', '--session', '../bad']):
+                with self.assertRaises(SystemExit):
+                    fixed.main(args)
+            opened.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -3,9 +3,12 @@ set -eu
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export PYTHONPATH="$PWD/jetson_ws/src/land_air_ground${PYTHONPATH:+:$PYTHONPATH}"
 case "${1:-help}" in
+    fixed) shift; exec /usr/bin/python3 -B -m land_air_ground.fixed_speed "$@" ;;
     check) exec /usr/bin/python3 -B jetson_ws/src/land_air_ground/test/test_speed_cal.py ;;
     help|-h|--help) cat <<'HELP'
-USB3 地面直行测速。遥控驾驶，Jetson 只读。先整车上电，再接 USB，执行 bash ch11.sh stop。
+地面直行测速。先整车上电，再接 USB，执行 bash ch11.sh stop。
+  bash speed.sh fixed 1000            仅 USB4，输入 RUN3 后发一次前进指令，3 秒自动发零速
+                                      遥控保持回中，先看 CH11-USB4.txt
   bash speed.sh check                 离线自检
   bash speed.sh run 1000              卷尺测一次。1000 是参考档，不发送动作
   bash speed.sh report                显示本组汇总

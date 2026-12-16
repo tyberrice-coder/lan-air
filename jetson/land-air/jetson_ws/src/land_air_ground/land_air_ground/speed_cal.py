@@ -218,7 +218,7 @@ def groups(records):
         spread = (max(speeds)-min(speeds))/mid
         status = ('不足三趟' if len(trials) < 3 else
                   '离散偏大，复测' if spread > .15 else
-                  '整段估算' if method == 'tape' else '过线实测')
+                  '过线实测' if method == 'timed' else '整段估算')
         yield (method, target, len(trials), median(r['median_raw'] for r in trials),
                math.copysign(mid, target), min(speeds), max(speeds),
                100*spread, abs(target)/mid, *fit_tape(trials), status)
@@ -228,7 +228,7 @@ def report(folder):
     trials = []
     for file in sorted(folder.glob('trial-*.json')):
         r = json.loads(file.read_text(encoding='utf-8'))
-        if r['method'] not in ('tape', 'timed') or r['id'] != file.stem[6:]:
+        if r['method'] not in ('tape', 'timed', 'fixed3') or r['id'] != file.stem[6:]:
             raise ValueError(f'记录无法识别 {file}')
         trials.append(r)
     if not trials:
@@ -241,8 +241,9 @@ def report(folder):
                'range_pct','body_counts_per_mps','fit_mps','offset_cm','max_error_cm',
                'fit_note','quality'), result)
     for method, target, count, raw, v, low, high, spread, gain, fit, offset, error, note, status in result:
-        label = '卷尺整段估算' if method == 'tape' else '匀速过线'
-        print(f'{label}  参考档 {target:+d}  {count} 趟  杆量中位 {raw:+.1f}  '
+        label = {'tape': '卷尺整段估算', 'fixed3': '定值 3 秒等效', 'timed': '匀速过线'}[method]
+        source = '指令幅值' if method == 'fixed3' else '杆量中位'
+        print(f'{label}  参考档 {target:+d}  {count} 趟  {source} {raw:+.1f}  '
               f'速度中位 {v:+.4f} m/s  绝对值范围 {low:.4f}~{high:.4f}  '
               f'极差/中位 {spread:.1f}%  整车系数 {gain:.1f}  {status}')
         if fit != '':

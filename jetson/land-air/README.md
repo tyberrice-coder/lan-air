@@ -1,6 +1,8 @@
 # land-air 地面联调
 
-**[USB3 卷尺测速](TRACK-SPEED.txt)**　遥控驾驶，Jetson 只读。整车启动后再接 USB，先执行 `bash ch11.sh stop`。核对地面状态后，运行 `bash speed.sh run 1000` 记录一趟并在停稳后输入厘米数。1000 是参考档位，测速工具不会驱动车辆或停车。
+**[USB4 固定幅值测距](CH11-USB4.txt)**　配套固件为 `land-air-CH11-USB4.px4`。拆桨、隔离旋翼动力、准备独立急停，先架空验证。遥控保持地面档、摇杆回中。在 Jetson 执行 `bash speed.sh fixed 1000`，输入 `RUN3` 确认一趟，飞控连续给定幅值 1000，3 秒后发零速。停稳并隔离驱动动力后，用卷尺量起止位移，按提示输入厘米。普通点动仍为 1 秒。
+
+**[USB3 卷尺测速](TRACK-SPEED.txt)**　遥控驾驶，Jetson 只读。整车启动后再接 USB，先执行 `bash ch11.sh stop`。核对地面状态后，运行 `bash speed.sh run 1000` 记录一趟并在停稳后输入厘米数。1000 是参考档位，此处的 run 命令不会驱动车辆或停车。
 
 **[CH11-USB3 台架测试](CH11-USB3.txt)**　配套固件为 `land-air-CH11-USB3.px4`。先执行 `bash ch11.sh stop` 禁止 Jetson 动作，再通过 `bash ch11.sh meter` 观察原版地面档的两侧目标值。按目视起转时的实测值设置 `--speed`，限时 1 秒，省略仍为 200。仅在拆桨、隔离旋翼动力、固定机体、架空履带、有独立急停的台架测试。遥控器仍能驱动机构。
 

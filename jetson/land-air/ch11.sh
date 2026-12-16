@@ -3,7 +3,7 @@ set -eu
 case "${1:-help}" in
     help|-h|--help)
         cat <<'HELP'
-CH11-USB3    bash ch11.sh <操作>    一次一个动作，默认由原版 CH11 控制
+CH11-USB3/USB4    bash ch11.sh <操作>    一次一个动作，默认由原版 CH11 控制
   check      离线自检，不打开 USB
   board      只查飞控接口和遥控输入状态
   rc         只读检查 SBUS 驱动、串口、协议、遥控通道和机型
@@ -14,7 +14,7 @@ CH11-USB3    bash ch11.sh <操作>    一次一个动作，默认由原版 CH11 
   left-track / right-track    左履带 / 右履带单独点动
   forward / back              前进 / 后退
   left / right                原地左转 / 右转
-  --speed N  仅履带点动，USB3 支持 1 至 2500，省略沿用 200。按现场实测的起转值选择
+  --speed N  仅履带点动，USB3/4 支持 1 至 2500，省略沿用 200。按现场实测的起转值选择
   stop       禁止 Jetson 继续申请，核实原版收到新遥控帧。不影响原遥控和已发的机臂位置目标
   enable     恢复单次申请资格，不执行动作
 原版飞行功能保留。只在未解锁、拆桨、隔离旋翼动力、履带架空且有独立断电急停的台架测试。
