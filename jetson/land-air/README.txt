@@ -1,5 +1,6 @@
 land-air  |  Jetson 纯地面自主规划与履带接口
-保留原版遥控和飞行功能，Jetson 单次折臂、履带点动请读 CH11-USB1.txt，配 CH11-USB1 固件，运行 bash ch11.sh help。
+保留原版遥控和飞行功能、履带读回、1 秒点动与交接请读 CH11-USB2.txt，配 CH11-USB2 固件，运行 bash ch11.sh help。
+USB1 仅兼容诊断和撤销。新版 stop 禁止 Jetson 再申请，enable 恢复申请资格。
 旧版独立点动请读 JOG4.txt，仅配 CH11-JOG4 固件，运行 bash jog.sh help。
 安装相机后自主导航请读 GROUND4.txt，配 CH11-GROUND4 固件，运行 bash ground.sh help。
 以下命令属于历史版本。TAKEOVER.txt 仅适用于 RC3、SOLO3 台架。

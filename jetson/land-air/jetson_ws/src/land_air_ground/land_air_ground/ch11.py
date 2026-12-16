@@ -1,5 +1,6 @@
-"""One operator-confirmed ground action on CH11-USB1 over MAVLink 2 USB."""
+"""CH11-USB2, one confirmed ground action at a time. USB1 supports diagnostics only."""
 import argparse
+import select
 import secrets
 import signal
 import struct
@@ -8,21 +9,39 @@ from time import sleep
 from typing import NamedTuple
 
 from .usb_mavlink import HOST_COMP, HOST_SYS, UsbBridge
+from .ch11_cancel import CancelGuard
 
 
 MAGIC = b'CJ11'
 COMMAND, REPORT = 0xCA91, 0xCA92
 REQUEST = struct.Struct('<4sQQB')
-RESPONSE = struct.Struct('<4sQQQBBBBB')
-QUERY, STOP, CLAIM, KEEP = 0, 1, 2, 10
+LEGACY = struct.Struct('<4sQQQBBBBB')
+RESPONSE = struct.Struct('<4sQQQ7BHB' + 'BBhhh' * 2)
+QUERY, STOP, CLAIM, KEEP, ENABLE, INSPECT = 0, 1, 2, 10, 11, 12
 ACTIONS = {'fold': 3, 'left-track': 4, 'right-track': 5,
            'forward': 6, 'back': 7, 'left': 8, 'right': 9}
 IDLE, WAIT, READY, ACTIVE, ENDING, DONE, ABORTED = range(7)
 FREE = (IDLE, DONE, ABORTED)
-PHASES = ('原版控制', '申请中', '就绪', '执行中', '收尾中', '已交回原版', '拒绝或中止，原版控制')
+PHASES = ('空闲', '申请中', '就绪', '执行中', '收尾中', '本次命令结束', '拒绝或中止')
 REASONS = ('正常', '机构模块未启动或停更', '未确认锁定', '遥控信号丢失', '检查地面档和油门',
            '遥控杆未回中', '忙或申请无效', '超时', '撤销', '串口未就绪', '遥控状态变化')
 RADIO = ('未见', '有效', '失联')
+ROUTES = ('无有效遥控输入', '原版已处理遥控帧', '等新遥控帧', '等 CH3 低位',
+          '等 CH1/2 回中', 'Jetson 占用或收尾', '等原版处理新遥控帧')
+
+
+class Wheel(NamedTuple):
+    mode: int
+    torque: int
+    goal: int
+    speed: int
+    peak: int
+
+    def describe(self, index):
+        if self.speed == -32768:
+            return f'ID{index} 未取得有效读回'
+        peak = '' if self.peak == -32768 else f' 实速峰值={self.peak}'
+        return f'ID{index} 模式={self.mode} 扭矩使能={self.torque} 目标速度={self.goal} 实速={self.speed}{peak}'
 
 
 class State(NamedTuple):
@@ -34,11 +53,22 @@ class State(NamedTuple):
     rc: int
     kind: int
     acks: int
+    manual: int = -1
+    route: int = 0
+    frames: int = 0
+    pending: int = 0
+    wheels: tuple = ()
 
     def describe(self):
-        return (f'CH11-USB1 phase={self.phase} {PHASES[self.phase]} '
+        version = 1 if self.manual < 0 else 2
+        path = ('旧版无法验证交回' if version == 1 else
+                f'Jetson禁止={self.manual} {ROUTES[self.route]} 遥控处理计数={self.frames}')
+        return (f'CH11-USB{version} phase={self.phase} {PHASES[self.phase]} '
                 f'reason={self.reason} {REASONS[self.reason]} 遥控={RADIO[self.rc]} '
-                f'kind={self.kind} acks={self.acks:#04x}')
+                f'kind={self.kind} acks={self.acks:#04x} {path}')
+
+    def feedback(self):
+        return ' | '.join(w.describe(i) for i,w in enumerate(self.wheels, 1))
 
     def check_idle(self):
         # DONE / ABORTED may show a previous command's reason for two seconds.
@@ -46,15 +76,29 @@ class State(NamedTuple):
             raise RuntimeError('接管条件不满足。' + self.describe())
 
 
-def confirm(name):
+def confirm(name, guard=None):
+    def read(prompt):
+        if guard is None:
+            return input(prompt)
+        print(prompt, end='', flush=True)
+        while True:
+            ready = select.select([sys.stdin, guard], [], [])[0]
+            guard.check()
+            if sys.stdin in ready:
+                return input()
+    if name == 'probe':
+        if not sys.stdin.isatty() or read('只读心跳测试，不申请控制。请等 5 秒再输入 CHECK > ') != 'CHECK':
+            raise RuntimeError('只读测试已取消')
+        return
     word = 'FOLD' if name == 'fold' else 'JOG'
     detail = '机臂活动范围已清空' if name == 'fold' else '目视确认机臂已下折到位，履带已停'
-    if not sys.stdin.isatty() or input(
+    if not sys.stdin.isatty() or read(
             f'单次 {name}。确认已拆桨、隔离旋翼动力、架空履带、独立急停可用，{detail}。输入 {word} > ') != word:
         raise RuntimeError('需要交互终端现场确认，已取消')
 
 
 class Client(UsbBridge):
+    guard = None
     armed = None
     ticket = 0
     sent = 0.
@@ -76,10 +120,14 @@ class Client(UsbBridge):
             return
         if (not self.version2 or msg.get_type() != 'TUNNEL' or msg.get_msgbuf()[0] != 0xFD
                 or (msg.target_system, msg.target_component) != (HOST_SYS, HOST_COMP)
-                or (msg.payload_type, msg.payload_length) != (REPORT, RESPONSE.size)):
+                or msg.payload_type != REPORT or msg.payload_length not in (LEGACY.size, RESPONSE.size)):
             return
-        magic, *fields = RESPONSE.unpack_from(bytes(msg.payload))
-        state = State(*fields)
+        fmt = LEGACY if msg.payload_length == LEGACY.size else RESPONSE
+        magic, *fields = fmt.unpack_from(bytes(msg.payload))
+        if fmt is LEGACY:
+            state = State(*fields)
+        else:
+            state = State(*fields[:12], (Wheel(*fields[12:17]), Wheel(*fields[17:])))
         if magic != MAGIC or not self.ticket or state.ticket != self.ticket or not state.stamp:
             return
         if self.report and state.stamp <= self.report.stamp:
@@ -87,18 +135,50 @@ class Client(UsbBridge):
                 self.error = '飞控时钟回退'
             return
         if (state.phase >= len(PHASES) or state.reason >= len(REASONS)
-                or state.rc >= len(RADIO) or state.acks & ~63):
+                or state.rc >= len(RADIO) or state.acks & ~63 or state.manual > 1
+                or state.route >= len(ROUTES) or state.pending > 3):
             self.error = '飞控回包字段无效'
             return
         self.report = state
 
     def _check(self, disarmed):
+        if disarmed and self.guard:
+            self.guard.check()
         if self.error or self.closed:
             raise RuntimeError(self.error or 'USB 已关闭')
-        if not self.version2 or self.clock() - self.heartbeat_at >= 2.5:
-            raise RuntimeError('需要匹配的 PX4 MAVLink 2 心跳')
+        if self.heartbeat_at == -float('inf'):
+            raise RuntimeError(f'未收到 PX4 心跳，目标 sysid={self.sysid}，请检查 USB 设备和串口占用')
+        if not self.version2:
+            raise RuntimeError('收到 PX4 心跳，但协议不是 MAVLink 2')
+        if self.clock() - self.heartbeat_at >= 2.5:
+            raise RuntimeError('已超过 2.5 秒没有新的 PX4 心跳')
         if disarmed and self.armed is not False:
             raise RuntimeError('飞控未确认锁定，拒绝 Jetson 动作')
+
+    def _after_confirmation(self):
+        # input() can take seconds. No claim exists. Discard queued telemetry
+        # and partial frames, preserving sequence and the board clock check.
+        self.port.reset_input_buffer()
+        seq = self.mav.seq
+        self.mav = self.proto.MAVLink(self, srcSystem=HOST_SYS, srcComponent=HOST_COMP)
+        self.mav.robust_parsing = True
+        self.mav.seq = seq
+        self.heartbeat_at = -float('inf')
+        self.armed = None
+        self.version2 = False
+        self.next_heartbeat = 0.
+        start = self.clock()
+        while self.clock() - start < 2.5:
+            if self.guard:
+                self.guard.check()
+            self.poll()
+            if self.error or self.closed or self.heartbeat_at >= start:
+                self._check(True)
+                if self.clock() - start < 2.5:
+                    return self.heartbeat_at - start
+                break
+            sleep(.005)
+        raise RuntimeError('确认后 2.5 秒内未收到新的 PX4 心跳，未申请控制，未发送动作')
 
     def _exchange(self, op, control=False):
         # One request in flight. Do not replay motion on a missed reply.
@@ -123,9 +203,9 @@ class Client(UsbBridge):
             if self.report is not previous and self.clock() < deadline:
                 return self.report
             sleep(.001)
-        raise RuntimeError('未及时收到 CH11-USB1 回包，请核对固件和 USB 独占')
+        raise RuntimeError('未及时收到 CH11 回包，请核对固件和 USB 独占')
 
-    def stop(self):
+    def stop(self, verify=False):
         # A separate ticket prevents a delayed motion reply from confirming STOP.
         self.ticket = secrets.randbits(64) or 1
         state = self._exchange(STOP)
@@ -135,6 +215,20 @@ class Client(UsbBridge):
                 raise RuntimeError('Jetson 权限撤销未确认')
             sleep(.035)
             state = self._exchange(QUERY)
+        if state.manual == 0:
+            raise RuntimeError('飞控未确认禁止 Jetson 新动作')
+        if verify and state.manual == 1 and state.rc == 1:
+            count = state.frames
+            end = self.clock() + 2.0
+            while self.clock() < end:
+                sleep(.07)
+                state = self._exchange(QUERY)
+                if state.manual != 1:
+                    raise RuntimeError('Jetson 禁止标志已变化')
+                if state.rc != 1 or (state.route == 1 and state.frames != count):
+                    break
+            if state.rc == 1 and (state.route != 1 or state.frames == count):
+                raise RuntimeError('Jetson 已禁止，尚未确认原版接收新帧。' + state.describe())
         return state
 
     def _perform(self, kind):
@@ -153,11 +247,11 @@ class Client(UsbBridge):
             state = self._exchange(QUERY, True)
 
         state = self._exchange(kind, True)
-        end = self.clock() + 1.2
+        end = self.clock() + 2.0
         while True:
             if (state.owner != self.ticket or state.kind != kind or state.reason
                     or state.rc == 2 or state.phase not in (ACTIVE, ENDING, DONE)):
-                raise RuntimeError('动作未正常完成。' + state.describe())
+                raise RuntimeError('动作未正常完成。' + state.describe() + ' ' + state.feedback())
             if state.phase == DONE:
                 return state
             if self.clock() >= end:
@@ -168,20 +262,49 @@ class Client(UsbBridge):
     def action(self, name):
         deadline = self.clock() + 6.
         while not self.error and self.clock() - self.heartbeat_at >= 2.5 and self.clock() < deadline:
+            if self.guard:
+                self.guard.check()
             self.poll()
             sleep(.01)
-        self._check(name in ACTIONS)
+        self._check(name not in ('board', 'stop'))
         if name == 'stop':
-            return self.stop()
+            return self.stop(verify=True)
         self.ticket = secrets.randbits(64) or 1
         first = self._exchange(QUERY)
         if name == 'board':
             return first
-        first.check_idle()
+        if first.manual < 0 and name != 'probe':
+            raise RuntimeError('检测到 USB1。1 秒点动、权限锁和转速回读需要 CH11-USB2 固件')
+        if name != 'probe':
+            first.check_idle()
+        if name == 'enable':
+            s = self._exchange(ENABLE, True)
+            if s.manual != 0 or s.phase != IDLE or s.reason:
+                raise RuntimeError('未允许申请。' + s.describe())
+            return s
+        if name == 'tracks':
+            s = self._exchange(INSPECT, True)
+            if s.pending != 3:
+                raise RuntimeError('飞控未接受读回请求。' + s.describe())
+            deadline = self.clock() + 3.
+            while s.pending and self.clock() < deadline:
+                sleep(.06)
+                s = self._exchange(QUERY, True)
+            if s.pending or s.phase not in FREE or s.manual < 0:
+                raise RuntimeError('读回未完成。' + s.describe())
+            return s
+        if name != 'probe' and first.manual:
+            raise RuntimeError('stop 已禁止 Jetson 动作。确认需要恢复申请后再执行 bash ch11.sh enable')
         print(first.describe(), flush=True)
-        confirm(name)
+        confirm(name, self.guard)
+        wait = self._after_confirmation()
         current = self._exchange(QUERY, True)
+        if name == 'probe':
+            print(f'确认后 {wait:.3f} 秒收到新 PX4 MAVLink 2 心跳，二次查询成功。未申请控制，未发动作。')
+            return current
         current.check_idle()
+        if current.manual != 0:
+            raise RuntimeError('未确认 USB2 授权，未发送动作')
         if current.rc != first.rc:
             raise RuntimeError('确认期间控制状态改变。' + current.describe())
         try:
@@ -200,26 +323,49 @@ def interrupted(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=['board', 'stop', *ACTIONS])
+    parser.add_argument('action', choices=['board', 'rc', 'probe', 'tracks', 'stop', 'enable', *ACTIONS])
     name = parser.parse_args().action
+    if name == 'rc':
+        from .rc_check import main as diagnose, CH11RadioCheck
+        return diagnose(CH11RadioCheck)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:
-        client = Client.open()
-        try:
-            state = client.action(name)
-            print(state.describe(), '飞控已解锁' if client.armed else '飞控未解锁')
-            if name == 'stop':
-                print('Jetson 无控制权。遥控及已发出的机臂位置目标不受此命令控制。')
-            if name in ACTIONS:
-                bits = 0x30 if name == 'fold' else 0x0F
-                print('舵机写应答齐全。' if state.acks & bits == bits else '舵机写应答不全，机构仍可能已动作。')
-            if name != 'board':
-                print('USB 回包不能证明实际到位或停转。请现场核实，未停立即独立断电。')
-        finally:
-            client.close()
+        with CancelGuard(name) as guard:
+            client = Client.open()
+            try:
+                guard.check_port(client.port.port)
+                client.guard = guard
+                state = client.action(name)
+                print(state.describe(), '飞控已解锁' if client.armed else '飞控未解锁')
+                if name == 'enable':
+                    print('允许 Jetson 申请单次动作。没有接管，没有发动作。')
+                if name == 'stop':
+                    if state.manual < 0:
+                        print('USB1 只能结束当次操作，无法锁定权限或确认遥控接回。')
+                    elif state.rc != 1:
+                        print('Jetson 已禁止，未确认有效遥控输入。')
+                    else:
+                        print('Jetson 已禁止。原版循环已处理新的遥控帧。')
+                if name in ACTIONS:
+                    bits = 0x30 if name == 'fold' else 0x0F
+                    print('舵机写应答齐全。' if state.acks & bits == bits else '舵机写应答不全，机构仍可能已动作。')
+                if name == 'tracks' or name in ACTIONS and name != 'fold':
+                    print(state.feedback())
+                    if any(w.mode != 1 or w.torque != 1 for w in state.wheels):
+                        print('未确认两侧速度模式和扭矩使能，暂停点动。')
+                    elif name != 'tracks':
+                        sides = {'left-track': (0,), 'right-track': (1,)}.get(name, (0, 1))
+                        if any(state.wheels[i].peak in (-32768, 0) for i in sides):
+                            print('未观察到预期侧转速，不能认定点动成功，请暂停测试。')
+                if name in ACTIONS or name == 'stop':
+                    print('回包不能证明机体移动或停转。未停立即独立断电。')
+            finally:
+                client.close()
     except (KeyboardInterrupt, EOFError, ImportError, OSError, RuntimeError, ValueError) as exc:
-        sys.exit(f'CH11-USB1 {name} 未完成。{exc} 请核实实机，未停立即独立断电。')
+        if name in ('board', 'probe', 'tracks'):
+            sys.exit(f'CH11 {name} 未完成。{exc} 本次仅作只读检查。')
+        sys.exit(f'CH11 {name} 未完成。{exc} 请核实实机，未停立即独立断电。')
 
 
 if __name__ == '__main__':

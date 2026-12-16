@@ -25,8 +25,8 @@ def find_port(explicit, ports):
         return explicit
     found = [p.device for p in ports if (p.vid, p.pid) == (0x3162, 0x0050)]
     if len(found) != 1:
-        raise ValueError('Expected one Kakute H7 USB device. Run ls -l /dev/serial/by-id/ '
-                         'and set LAND_USB_DEV explicitly.')
+        raise ValueError(f'检测到 {len(found)} 个匹配的 Kakute H7 USB 设备，需要恰好 1 个。'
+                         '请运行 ls -l /dev/serial/by-id/，核对后再指定 LAND_USB_DEV。')
     return found[0]
 
 

@@ -31,8 +31,8 @@ def summary(command, result):
     if command == 'rc_input status':
         keep = [s.split('] ')[-1] for s in lines if 'UART' in s or 'RC state' in s]
         return ' | '.join(keep or lines[:3])
-    if command == 'param show SYS_AUTOSTART':
-        return ' '.join(s for s in lines if 'SYS_AUTOSTART' in s) or lines[0]
+    if command.startswith('param show '):
+        return ' '.join(s for s in lines if command.split()[-1] in s) or lines[0]
     if command.startswith('listener '):
         keep = []
         for s in lines:
@@ -53,6 +53,8 @@ def summary(command, result):
 
 
 class RadioCheck(UsbBridge):
+    checks = CHECKS
+
     def __init__(self, channel, sysid=1, clock=time.monotonic):
         super().__init__(channel, sysid, clock)
         self.armed = None
@@ -95,7 +97,7 @@ class RadioCheck(UsbBridge):
             raise RuntimeError('PX4 心跳中断')
 
     def _console_packet(self, command=None):
-        if command is not None and command != '' and command not in CHECKS:
+        if command is not None and command != '' and command not in self.checks:
             raise ValueError('仅允许固定的只读检查')
         # CH11 supports MAVLink 2 target_system/target_component at offsets
         # 79/80. The generated pymavlink 2.4.50 method omits both extensions.
@@ -141,7 +143,7 @@ class RadioCheck(UsbBridge):
         self._console_packet()
         time.sleep(.25)
         self.opened_shell = True
-        for command in ('',) + CHECKS:
+        for command in ('',) + self.checks:
             answer = self._read(command)
             if answer is None:
                 print('控制台未完整响应，停止发送查询。仍显示收到的标准遥测。')
@@ -166,7 +168,7 @@ class RadioCheck(UsbBridge):
             if self.samples < 2 or self.clock() - self.last_rc > .5:
                 print('遥控数据没有持续更新，请核对接收机及飞控输入。')
             elif msg.chancount < 8:
-                print('通道数不足 8，无法满足 FOLD2 输入条件。')
+                print('通道数不足 8，请核对接收机输出。')
         print('未发送控制指令。通道数值不代表已经对频或可以折叠。')
 
     def close(self):
@@ -180,9 +182,17 @@ class RadioCheck(UsbBridge):
                 self.port.close()
 
 
-def main():
+class CH11RadioCheck(RadioCheck):
+    # Two snapshots bracket the parameter/topic queries for a byte-count comparison.
+    # USB1 has no legacy land_air_status topic.
+    checks = ('rc_input status', 'param show SYS_AUTOSTART', 'param show RC_PORT_CONFIG',
+              'param show RC_INPUT_PROTO', 'param show COM_RC_IN_MODE', 'listener input_rc',
+              'listener rc_channels', 'air_ground_vehicle status', 'rc_input status')
+
+
+def main(reader=RadioCheck):
     try:
-        link = RadioCheck.open()
+        link = reader.open()
         try:
             link.run()
         finally:

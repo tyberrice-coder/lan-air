@@ -44,6 +44,9 @@ class Board(MemoryPort):
             outputs = {
                 b'\n': b'NuttShell\nnsh> ',
                 b'param show SYS_AUTOSTART\n': b'x + SYS_AUTOSTART [1,1] : 4050',
+                b'param show RC_PORT_CONFIG\n': b'x + RC_PORT_CONFIG [2,2] : 300',
+                b'param show RC_INPUT_PROTO\n': b'x + RC_INPUT_PROTO [3,3] : 2',
+                b'param show COM_RC_IN_MODE\n': b'x + COM_RC_IN_MODE [4,4] : 3',
                 b'rc_input status\n': b'INFO  [rc_input] RC state: found: SBUS',
                 b'listener input_rc\n': b'rc_lost: False\nrc_failsafe: False\nchannel_count: 8',
                 b'listener rc_channels\n': b'signal_lost: False\nchannels: [0, 0, -1, 0, 0, -1, 1, 0]',
@@ -78,6 +81,21 @@ def test_original_ch11_and_dedicated_console(rig, capsys):
     for item in ('SYS_AUTOSTART=4050', 'CH6=1000 CH7=2000', '未知主题', 'found: SBUS',
                  'rc_lost: False', 'CH6=-1', 'CH7=1'):
         assert item in out
+
+
+def test_usb1_read_only_rc(monkeypatch, capsys):
+    port = Board()
+    monkeypatch.setattr(rc_check, 'time', type('Clock', (), {'sleep': port.sleep}))
+    link = rc_check.CH11RadioCheck(port, clock=lambda: port.now)
+    link.run()
+    link.close()
+    assert port.closed
+    assert port.requests.count(b'rc_input status\n') == 2
+    assert all(line.strip().startswith((b'param show ',b'listener ',b'rc_input status',b'air_ground_vehicle status'))
+               for line in port.requests if line.strip())
+    out = capsys.readouterr().out
+    assert 'land_air_status' not in out and 'RC_INPUT_PROTO [3,3] : 2' in out
+    assert 'RC_PORT_CONFIG [2,2] : 300' in out and 'COM_RC_IN_MODE [4,4] : 3' in out
 
 
 def test_console_timeout_still_shows_param(rig, capsys):

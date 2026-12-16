@@ -1,0 +1,89 @@
+land-air  |  CH11-USB2  |  原版遥控与 Jetson 单次地面控制
+
+一、先看上次现象
+
+  USB1 最初显示“遥控=未见”，后面显示“遥控=有效”，说明后面已经收到遥控输入。
+  forward 的 acks=0x0f 只表示收到了速度写入与最后一对零速写入的应答。现场未移动，需要看履带读数。
+  fold 的 acks=0x30 表示 ID3、ID4 都应答了写指令。履带使用 ID1、ID2，需要单独检查。
+  left-track 和 forward 在输入 JOG 后提示需要 PX4 MAVLink 2 心跳。先用 probe 复现等待输入的过程，
+  无需让履带运动。不要反复发点动指令或加大速度。
+
+二、准备和刷写
+
+  目标为 Holybro Kakute H7，board_id 1048。必须刷入 land-air-CH11-USB2.px4 并更新 Jetson 代码。
+  原车 CH11 源码保持不动。USB2 保留原车飞行功能和遥控模式，未解锁时舵机也能动作。
+  本版尚未做实机台架验证，限地面台架检查，不建议飞行。无需相机、地图或 ROS。
+  拆桨、隔离旋翼动力、固定机身、架空履带，清空机臂和旋转机构周围，准备独立切断驱动电源。
+  在 QGC 备份参数并核对板型，断开电池、舵机动力和 USB。进入固件页，按提示接入 USB，
+  在高级设置中选择自定义固件并加载上述文件。刷后按原车备份核对机型、通道和校准。
+  QGC 的 MAVLink 控制台可分别执行
+    param show SYS_AUTOSTART
+    air_ground_vehicle status
+  本车此前机型为 4001，机构模块应显示 CH11-USB2。若不符，先核对固件和原车参数，不直接改机型。
+  退出 QGC 再把 USB 接到 Jetson。一次只让一个程序使用串口。禁止带电改接舵机线。
+
+三、Jetson 先做只读检查
+
+    git -C ~/lan-air pull --ff-only
+    cd ~/lan-air/jetson/land-air
+    bash ch11.sh check
+    bash ch11.sh board
+    bash ch11.sh rc
+    bash ch11.sh probe
+
+  check 只做离线自检。board 查看 USB2、遥控输入和权限。rc 读取飞控的遥控驱动状态及通道。
+  probe 提示输入时先等 5 秒，再输入 CHECK 并回车，检查新心跳和第二次查询。这几项均不申请动作。
+  若仍提示心跳缺失或 USB 断开，停止动力测试，在 Jetson 查看
+    ls -l /dev/serial/by-id/
+    journalctl -k -b --since "-10 min" --no-pager | grep -Ei 'ttyACM|cdc_acm|usb.*(disconnect|reset|new .*device)'
+
+  原车正常时 rc_input 显示 /dev/ttyS4、found: SBUS，UART RX bytes 两次读取应有增长。
+  原车曾有 18 路通道，input_source=9，rc_lost、rc_failsafe、signal_lost 均为 False。
+  RC_PORT_CONFIG 板级默认值为 300。RC_INPUT_PROTO 的 -1 表示自动识别，2 表示 SBUS。
+  若没有输入，先保留完整 rc 输出，区分串口无字节、协议未识别、驱动已识别但通道未更新。
+  预期使用遥控器却仍显示“未见”或“失联”时，先解决遥控输入问题，不继续点动。
+
+四、读取履带反馈
+
+  保持未解锁，按原车方式给舵机供电。接遥控器时 CH1、CH2 回中，CH3、CH6 低，CH7 中。
+  切到原车地面档可能直接折臂，原版仍可控制 ID5，切档前务必清空活动范围。
+    bash ch11.sh tracks
+  tracks 只读 ID1、ID2 的模式、扭矩使能、目标速度和实际速度，不写运动指令。
+  速度模式和扭矩使能期望均为 1，静止时目标和实速应回到零附近。缺少反馈不能按零速处理。
+  若模式、扭矩、目标或实速异常，暂停测试并保留两侧读数。USB 回包不能代替现场核实。
+
+五、锁定 Jetson 和验证遥控交接
+
+    bash ch11.sh stop
+    bash ch11.sh board
+  stop 撤销 Jetson 动作并锁住后续 Jetson 动作申请。锁定持续到手工运行 enable 或飞控重启。
+  在同一台 Jetson 的同一用户下，另一个终端也可运行 bash ~/lan-air/jetson/land-air/ch11.sh stop。
+  两个终端须指向同一 USB 设备。程序会通知占用串口的点动进程先撤销，再由 stop 核对锁定情况。
+  拔插 Jetson USB 或重开终端不能保证清除锁定。stop 不会停止原版遥控，也不能撤回已发出的机臂位置目标。
+  确认 board 显示“Jetson禁止=1”。保持摇杆回中和油门最低，隔两秒再查一次 board。
+  看到“原版已处理遥控帧”且“遥控处理计数”持续变化，说明原版机构循环已处理新的遥控帧。
+  phase=5 仅说明 Jetson 动作结束，不能单凭此项确认遥控交回。
+  若还在等待新帧、低油门或回中，先按提示检查。没有接收机输入时无法用帧计数确认遥控交回。
+  确认现场可做单次测试并准备恢复 Jetson 申请资格时执行
+    bash ch11.sh enable
+  确认“Jetson禁止=0”。enable 仅解除 Jetson 申请锁，不下发运动指令，不解锁飞控。原车遥控仍然有效。
+
+六、单次台架动作
+
+  确需折臂且活动范围已清空时执行下面一条，输入 FOLD。已下折到位时跳过。
+    bash ch11.sh fold
+  Jetson 仅写 ID3、ID4，位置目标沿用原车 1141、2959，速度 1000，加速度 50。Jetson 不写 ID5。
+  目视确认机臂到位、履带悬空且停稳。下列命令每次只选一条，按提示输入 JOG。
+    bash ch11.sh left-track   # 左履带
+    bash ch11.sh right-track  # 右履带
+    bash ch11.sh forward      # 前进
+    bash ch11.sh back         # 后退
+    bash ch11.sh left         # 原地左转
+    bash ch11.sh right        # 原地右转
+  单次履带点动约 1 秒，速度幅值仍为 200 舵机原始单位。先发零速，等待约 350 ms，动作结束重复发三对零速。
+  检查左右实速、点动期间采样峰值和实际停转，再用 tracks 读取当前值。时间受调度、通信与机械惯性影响。
+  forward 的舵机目标预期 ID1 为 200、ID2 为 -200。点动报告给出采样期间的读数，tracks 给出当前值。
+  目标非零但实速峰值为零表示采样时没有观察到相应转速。实速非零也不能单凭舵机数据确认机体位移。
+  显示“未取得有效读回”时不能判断速度。保留完整输出，停止试验，不自动开扭矩或放大速度。
+  遥控状态变化、摇杆离中、解锁或保活超时会中止点动。Ctrl+C 尝试撤销，随后查 board 核对权限。
+  若实际未停或发生异常动作，立即独立切断驱动动力。不要依靠 stop、拔 USB 或切换遥控档位急停。
