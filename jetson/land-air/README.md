@@ -1,6 +1,8 @@
 # land-air 地面联调
 
-**尚未安装相机时，使用 [JOG4 履带点动](JOG4.txt)**。配套 CH11-JOG4 固件和 `bash jog.sh`，无需 ROS、建图或相机，支持左右履带单测及四种行驶动作。先执行 `bash jog.sh check` 做离线检查。JOG4 与下方 GROUND4 的 USB 控制协议各自独立。
+**保留原版 CH11 遥控和飞行功能，使用 [CH11-USB1](CH11-USB1.txt)**。配套固件为 `land-air-CH11-USB1.px4`。运行 `bash ch11.sh check` 离线自检，`bash ch11.sh board` 查看状态。Jetson 可单次折臂、点动履带，无需相机和 ROS。未解锁时机构也能动作，请先拆桨、隔离旋翼动力、架空履带，准备独立断电。
+
+旧版 [JOG4 履带点动](JOG4.txt) 仅配 CH11-JOG4 固件和 `bash jog.sh`。不同版本的固件和控制命令不能混用。
 
 **安装 D435i 后，使用 [GROUND4 纯地面免建图操作说明](GROUND4.txt)**。统一用 `bash ground.sh help`。G4 支持 SBUS 和 USB 同时连接，停车切换控制权，D435i 实时避障，RViz 选点。实机需配套独立地面固件。模拟和手推预览均不使用履带输出。
 

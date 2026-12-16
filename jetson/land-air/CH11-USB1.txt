@@ -1,0 +1,73 @@
+land-air  |  CH11-USB1  |  原版遥控 + Jetson USB 单次地面动作
+
+适用范围
+  固件 land-air-CH11-USB1.px4，Holybro Kakute H7，board_id 1048。仅配 bash ch11.sh。
+  基于原版 CH11 的独立副本，原版飞行、解锁逻辑、遥控模式、舵机初始化都保留。
+  不依赖 D435i、ROS、地图或 QGC 常驻。没有自动行驶、飞行控制、自动解锁或远程刷写。
+  JOG4、GROUND4、原始 CH11 都没有这个接口。不能混用 jog.sh、ground.sh、land.sh。
+  本版仅做了编译和离线测试，未经实机验证。不要据此开展飞行测试。
+
+一、上电前和刷写
+  拆桨，物理隔离旋翼动力，固定机身，履带悬空，清空机臂与旋转机构范围，准备独立切断驱动电源。
+  原版在未解锁时也能驱动机构。接收机、原版控制输入和切档都可能使机构动作。
+  用 QGC 备份参数并核对板型。断开电池、舵机动力和 USB，进入固件页后按提示接 USB。
+  高级设置中选择自定义固件，加载 land-air-CH11-USB1.px4。刷写前核对板型，不强刷。
+  刷后按原车备份检查机型、遥控通道及校准。本车此前 SYS_AUTOSTART 为 4001。
+  QGC 的 MAVLink 控制台可分别执行以下只读命令。
+    param show SYS_AUTOSTART
+    air_ground_vehicle status
+    listener rc_channels
+  模块应显示 CH11-USB1。未启动、参数异常或校准丢失，先核对原车设置，不直接改参数。
+  退出 QGC 再将 USB 接到 Jetson。按原车供电方式在台架上测试，禁止带电改接舵机线。
+
+二、Jetson 终端
+    git -C ~/lan-air pull --ff-only
+    cd ~/lan-air/jetson/land-air
+    bash ch11.sh check
+    bash ch11.sh board
+  check 只跑软件自检，board 查询接口和遥控状态，不申请控制。保持串口独占。
+  已安装 pymavlink 2.4.50 和 pyserial 的 Jetson 无需重装。缺失时才执行以下两行。
+    sudo apt install python3-serial python3-pip python3-lxml
+    /usr/bin/python3 -m pip install --user pymavlink==2.4.50
+  自动检测失败时先用 ls -l /dev/serial/by-id/ 核对设备，再按实际路径指定 LAND_USB_DEV。
+  例如确认是 ttyACM0 时执行 LAND_USB_DEV=/dev/ttyACM0 bash ch11.sh board。
+
+三、先验证原版遥控
+  不发 Jetson 动作命令，原版照常接收遥控。请先用原来的遥控方式在台架确认切档、回中和停转。
+  本车原版地面档为 CH6 低、CH7 中。进入地面档可能直接折臂，原版仍会控制 ID5。
+  申请 Jetson 动作前保持飞控未解锁，CH1/CH2 回中、CH3 低、CH6 低、CH7 中。
+  board 空闲且可申请时应见 CH11-USB1 phase=0 reason=0 遥控=有效 飞控未解锁，字段间另有说明。
+  也允许从开机起未收到接收机输入时申请，显示遥控=未见。这不能证明接收机物理断开。
+  已见过遥控后出现失联会拒绝或撤销动作。不要用关遥控器的方式切换权限。
+  如果原版遥控异常，先停在这一步，用上面的只读命令核对版本和输入，不继续测试动力。
+
+四、单次接管
+  原版遥控已让机臂下折到位时跳过 fold。确需折臂且活动范围清空后再执行，按提示输入 FOLD。
+    bash ch11.sh fold
+  Jetson 折臂只写 ID3/4，原版目标 1141、2959，速度 1000，加速度 50，均为舵机原始单位。
+  Jetson 不写 ID5，不表示原版遥控停止控制 ID5。USB 回包无法确认实际角度。
+  确认机构到位、左右履带静止且悬空，逐条选一个，按提示输入 JOG，观察后再继续。
+    bash ch11.sh left-track  # 左履带
+    bash ch11.sh right-track  # 右履带
+    bash ch11.sh forward  # 前进
+    bash ch11.sh back  # 后退
+    bash ch11.sh left  # 原地左转
+    bash ch11.sh right  # 原地右转
+  各命令只执行一次，速度幅值 200 原始单位。先发零速，等约 350 ms，再点动约 300 ms。
+  飞控按时限收尾并重复发三对零速。通信、调度与机械惯性会影响实际持续时间。
+  遥控状态改变、拨杆离中、解锁或保活超时会撤销点动，动作期间 Ctrl+C 尝试撤销。
+  地面权限交回前要收到新的中立杆量，CH1/2 经原混控算得速度为零且 CH3 低。无需单独拨授权开关。
+  需要另行撤销 Jetson 控制时，释放 USB 后执行
+    bash ch11.sh stop
+  stop 只撤销 Jetson 请求，不会停止原版遥控或撤回已发送的机臂目标。切档也不能代替独立急停。
+  遇到异常动作、未停或失控立即独立切断动力。不要用连续发命令的方式排查。
+
+五、状态判读
+  phase=0 原版空闲。1 申请，2 就绪，3 执行，4 收尾，5 已结束，6 拒绝或撤销。
+  5 或 6 可保留上次结果约两秒，稍后再查 board。权限结束不等于机构到位。
+  reason=1 模块无更新，2 未确认锁定或安全状态异常，3 遥控失联，4 地面档或油门不符，
+  5 杆未回中，6 忙或申请无效，7 超时，8 撤销，9 串口或舵机错误，10 遥控状态改变。
+  acks 是本次写指令收到的应答掩码。折臂齐全为 0x30，点动及最后一对零速齐全为 0x0f。
+  此版取消了 JOG4 的启动读回硬门槛。无应答仍可能动作，明确的舵机错误会中止 Jetson 命令。
+  应答不全先停止试验并核实机构。即使应答齐全，也不代表已到位、停转或可以落地运行。
+  使用可信 Jetson 和受控 USB。会话令牌用于区分请求，未实现密码学身份认证。
