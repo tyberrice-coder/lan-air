@@ -1,0 +1,141 @@
+land-air    D435i 装车后的地面履带标定    Jetson / ROS 2 Humble / CH11-USB5
+
+本工程测的是车体在地面的运动。使用相机内的双目红外和 IMU 做 OpenVINS 定位，深度图检查前方局部视场。
+不启动 OctoMap，不用旧地图、RViz、外部定位或手量转角。也不做相机内参、双目标定或自主导航。
+USB5 每次只执行一趟 3 秒的直行或原地转向。程序不解锁飞控、不发折臂命令，不改原车遥控与飞行功能。
+本次仅更新 Jetson 代码。已运行 CH11-USB5 可以沿用。只有 speed.sh fixed 1000 成功不能证明已有 USB5。
+旧版可以先用相机做 status 和 hand，实车三方向采集要求 board 确认 USB5。升级前另读 CH11-USB5.txt。
+
+一、先不接飞控，检查安装
+
+  弄清相机随哪个结构运动。将 D435i 刚性固定在地面形态下不动的位置，避免履带和机臂进入视野。
+  在水平地面，镜头朝车头，机身横边与车轴平行，尽量靠近车体中心。不要把相机装在会晃动的支架上。
+  车体原点是两履带接地段中点之间的地面中心。量一次相机 camera_link 原点相对它的位置。
+  X 是向前距离，Y 是向左距离，Z 是离地高度，单位 cm。向后或向右用负数。按原车相机 TF 的参考点量。
+  不是量 USB 口或相机外壳边沿。位置误差会导致原地转向被算成车身偏移。
+  默认镜头正对车头，每趟在水平地面静止时自动估计横滚、俯仰。安装偏航不能由静止重力推断。
+  若安装偏航已知可加 --yaw-deg 数值，向左为正。已知完整外参也可用 --rpy-deg 横滚 俯仰 偏航。
+  无须测每趟转角。换支架、负载、地面或明显改变电量后使用不同 --session 组名重测。
+
+  沿用已验证的 D435i 驱动、~/openvins_ws、ROS 2 Humble、Python 3、NumPy、SciPy、PyYAML、
+  pyserial 和 pymavlink。使用已有的 ~/d435i_vio_runs/run-axwlfc2n/ 下的 review40.yaml、imu.yaml、
+  cameras.yaml，以及项目 control.py 中该相机的 IMU 到 camera_link 固定外参。换设备需复核外参。
+  本工具直接运行 Python 源码，不需要 colcon build。Git 版先更新。解压版直接进入 land-air 目录。
+
+    git -C ~/lan-air pull --ff-only
+    cd ~/lan-air/jetson/land-air
+    bash camera_cal.sh check
+
+  下面是安装位置示例，仅当实际为前 10 cm、居中、高 20 cm 时照用。换成实测数值再运行。
+
+    bash camera_cal.sh mount --xyz-cm 10 0 20
+
+  参数保存在 ~/land-air-camera/mount.json，所有组共用。改 mount 不会覆盖旧趟次。
+  如果提示安装参数已改变，在单趟、plan、report 和 pack 命令末尾统一加 --session floor2。
+
+二、只读检查，不需要飞控，不开串口
+
+  终端 A。接 D435i，面向纹理丰富、静止、光线均匀的场景。转向范围内的四周也要有纹理。
+  不要只面对白墙、纯色泡沫或玻璃。勿同时运行其他相机节点、规划器或回放录制包。
+
+    cd ~/lan-air/jetson/land-air
+    bash camera_cal.sh sensors
+
+  静置到“定位就绪”，保持终端 A 运行。此命令选择只感知模式，终端提示中的“启动地面规划”可忽略。
+  使用之前的 track_frequency 40.0 配置。按消息时间戳测量，实际帧率可低于 40 Hz。
+  终端 B。两个终端保持相同 ROS_DOMAIN_ID，脚本已设 ROS_LOCALHOST_ONLY=1。
+
+    cd ~/lan-air/jetson/land-air
+    bash camera_cal.sh status
+    bash camera_cal.sh hand
+
+  hand 时必须先隔离履带、机臂和旋翼等驱动动力。让车体水平静止后回车，手动缓慢左转一小段明显角度，
+  保持水平并停稳，再回车后静止两秒。无需知道角度，核对 VIO 和陀螺读数均为正且接近。此步不入库。
+  不宜手动车体时使用水平转台，不能通过硬扳带电机构来转动。检查后重新上电若相机中断，重启终端 A。
+  若要结束只读检查，在终端 A 按 q。异常中断可在无动作时运行 bash camera_cal.sh sensors-stop。
+
+三、真实动力测试前
+
+  按 PX4 的测试要求先拆除螺旋桨。隔离旋翼动力，备好独立断电急停，保持飞控未解锁。
+  参考 https://docs.px4.io/main/en/config/actuators
+  未解锁时地面履带、机臂仍能动作。先将机体可靠支撑、履带架空，清空机臂范围。按已验证顺序给整车和
+  舵机板上电，完成初始化后再接 Jetson 与飞控的 USB。关闭占用这条串口的 QGC 或其他程序。
+  遥控保持有效，按原车方式切地面档，确认机臂下折到位。CH1/2 回中、CH3 和 CH6 低、CH7 中。
+
+    bash ch11.sh stop
+    bash ch11.sh board
+    bash ch11.sh tracks
+
+  确认 CH11-USB5、遥控有效、原版已处理遥控帧、Jetson禁止=1、飞控未解锁。
+  两侧模式 1、扭矩使能 1、目标与实速 0。异常先停止排查。无需 enable，禁止普通动作时仍可单趟授权。
+  遥控仍有控制能力，切勿推杆。先按 CH11-USB5.txt 架空逐一核验三个方向及停车和遥控交回。
+  下列 --bench 也会真实转动履带。一次执行一条，架空时不采集标定数据。
+
+    bash calibrate.sh forward 1000 --bench
+    bash calibrate.sh left 1000 --bench
+    bash calibrate.sh right 1000 --bench
+
+四、落地采集
+
+  先断开驱动动力，再把车放到平整、四周留足余量且远离台阶的无人场地。重新按上面的顺序上电并核验。
+  确保 A 仍在运行、相机未重启，若已中断则重新启动 A。每次测试前机体静止，备好急停。
+  中央深度检测不覆盖盲区、侧后、悬崖和整个转动范围，也不保证检出细小障碍。不能依赖它避障。
+  终端 B 先看感知和计划。
+
+    bash camera_cal.sh status
+    bash camera_cal.sh plan
+
+  每次只选一条，先从 1000 直行开始，核实方向、实际停转、余量后再做后续动作。不要批量粘贴或循环执行。
+
+    bash camera_cal.sh forward 1000
+    bash camera_cal.sh left 1000
+    bash camera_cal.sh right 1000
+
+  输入 RUN3 回车会实际启动。飞控计时约 3 秒，程序请求停车并检查两侧读数，保持遥控回中、车体不动。
+  等终点采样和结果显示。仅在实际停稳、方向正确、无打滑、无碰撞且无人干预时输入 y 保存，否则回车弃用。
+  Ctrl+C 尝试中止，另一终端也可 bash ch11.sh stop。未停或有危险立即使用独立断电急停，勿等待程序。
+  USB 应答与速度寄存器不能证明实车已停。断开 USB 也不是急停。隔离驱动动力后再靠近。
+  1000 档之前卷尺约 12.4 cm / 3 s，只作首趟量级对照。装上相机后负载改变，不强制拟合旧数据。
+  每档三个方向各保存至少三趟。依次考虑 1000、1500、2000、2500 共 12 组，至少 36 趟。
+  换档时替换命令末尾的数值。未确认场地、制动和低档结果前不升档。转不动或转向相反时先排查。
+
+五、结果和复核
+
+    bash camera_cal.sh plan
+    bash camera_cal.sh report
+    bash camera_cal.sh pack
+
+  默认 ~/land-air-camera/floor1/，与原卷尺标定分开。report 和 pack 可加 --track-cm 实际履带中心距厘米数，
+  另算理想差速模型左右系数。履带打滑会破坏该假设，不能代替单侧编码器和地面真值。
+  trial-编号.json 存每趟原始位姿、IMU 序列、实际飞控计时、安装参数、VIO 与陀螺转角及差值。不保存图像。
+  trials.csv 存每趟的直行 x_cm、y_cm、yaw_deg、stop_cm 或转向绝对角 angle_deg，转向看 kind。
+  summary.csv 按档位列中位等效速度 m/s、角速度 rad/s、横偏、偏航、停车余移、样本数与重复性。
+  左为正，右为负。使用起停稳态位置和实际飞控计时，含起停影响。极差超过中位数 15% 或不递增需复核。
+  calibration.json 保持 calibrated=false。sample_sets_complete 仅表示数量足够，不代表导航或停车安全已验证。
+  这些命令不写入飞控或规划器。pack 生成 ~/land-air-camera/floor1-review.zip，只保存在本机。
+  查看 trials.csv 第一列的编号后可以离线复算，替换下面的编号。
+
+    bash camera_cal.sh replay 记录编号
+
+  停车余移从首次零速命令的时间区间估算，低于静止噪声和时间分辨率时标成待测，不记成 0。
+  只有用同步外部录像等独立方法量过该趟余移后才能补填，之后重新运行 report 或 pack。
+
+    bash camera_cal.sh brake 记录编号 实测余移厘米数
+
+  不能把停车余移当成避障安全距离。VIO 使用同一颗 IMU，转角差小仍可能存在共同漂移。
+  建议首趟用卷尺复核距离，角度用对齐地砖或地面直角线作独立抽查，无须逐趟测角。
+
+六、感知不通过时
+
+  先停止测试，核实实车停稳，保持静置。检查终端 A 日志和话题，无需发动作。
+
+    source /opt/ros/humble/setup.bash
+    export ROS_LOCALHOST_ONLY=1
+    ros2 topic list | grep -E 'poseimu|/imu$|infra[12]/image_rect_raw|depth/image_rect_raw'
+    ros2 topic hz /ov_msckf/poseimu
+
+  Ctrl+C 退出 hz。若上电时能连接，执行时才频繁丢帧，请检查相机线缆、USB 带宽、Jetson 负载与系统时钟。
+  预检与执行中检查 global 位姿、相机光学坐标的 IMU、红外左右图匹配与深度有效性。
+  执行中断流或检测到故障会尝试停车并放弃本趟。停车后还会复核时间连续性、姿态变化、终点静止和转角一致性。
+  角度按完整轨迹展开，能跨越 ±180°。偏移相机绕车体中心转动产生的弧线由刚体变换补偿。
+  标定结束在终端 A 按 q 停止感知。勿在执行动作时关停感知进程。

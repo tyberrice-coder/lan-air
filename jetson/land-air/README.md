@@ -1,5 +1,7 @@
 # land-air 地面联调
 
+**[D435i 装车标定](D435I-CAL.txt)**　已有 CH11-USB5 可直接沿用。先执行 `bash camera_cal.sh check`，按说明测量一次相机安装位置。用 `sensors` 启动无地图感知，用 `status` 和 `hand` 只读检查。实车每趟确认后运行 3 秒，自动测直行和左右转角，停车余移分辨不足时留空。数据单独存到 `~/land-air-camera/`。
+
 **[USB5 全套地面标定](CH11-USB5.txt)**　配套固件为 `land-air-CH11-USB5.px4`。先运行 `bash calibrate.sh check` 和 `bash calibrate.sh plan`，两条都不驱动履带。按说明架空核验。四档直行和左右转均由飞控计时 3 秒，现场每次只确认一趟。卷尺测偏航，录像估计停车余移。数据保存在 `~/land-air-cal/`，不会写入导航参数。
 
 **[USB4 固定幅值测距](CH11-USB4.txt)**　配套固件为 `land-air-CH11-USB4.px4`。拆桨、隔离旋翼动力、准备独立急停，先架空验证。遥控保持地面档、摇杆回中。在 Jetson 执行 `bash speed.sh fixed 1000`，输入 `RUN3` 确认一趟，飞控连续给定幅值 1000，3 秒后发零速。停稳并隔离驱动动力后，用卷尺量起止位移，按提示输入厘米。普通点动仍为 1 秒。
