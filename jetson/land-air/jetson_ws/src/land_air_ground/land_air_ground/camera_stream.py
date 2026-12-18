@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from .camera_measure import base_track, require, stationary
+from .camera_measure import CameraOrigin, base_track, require, stationary
 from .sensors import image_array, stereo_geometry
 
 
@@ -179,9 +179,10 @@ class Feed:
             self.rpy = rpy
             if activate:
                 self.active, self.start = True, now
+        label = '相机原点 camera_link，调平角' if isinstance(self.mount, CameraOrigin) else '安装角'
         return (f'静止检查通过。VIO {len(p)} 帧，IMU {len(i)} 帧，中央深度中位 {self.depth:.2f} m，'
                 f'静止散布 {noise*100:.2f} cm，陀螺零偏模 {np.linalg.norm(bias):.4f} rad/s，'
-                f'安装角 {np.round(rpy, 2)}°')
+                f'{label} {np.round(rpy, 2)}°')
 
     def wait_ready(self, seconds=12.):
         end = time.monotonic()+seconds

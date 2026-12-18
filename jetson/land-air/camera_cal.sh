@@ -18,6 +18,7 @@ case "${1:-help}" in
   bash camera_cal.sh sensors                    终端 A，静置至定位就绪，按 q 结束
   bash camera_cal.sh mount --xyz-cm X Y Z       填实际安装位置，车体前左上为正
   bash camera_cal.sh status                     只读感知检查
+  bash camera_cal.sh status --camera            使用相机原点，无需安装位置
   bash camera_cal.sh hand                       隔离驱动后手动左转检查，不开飞控串口
   bash camera_cal.sh plan                       查看测量进度
   bash camera_cal.sh forward 1000               真实单趟，确认 RUN3 后行驶 3 秒
@@ -26,6 +27,10 @@ case "${1:-help}" in
   bash camera_cal.sh report                     汇总
   bash camera_cal.sh replay 记录编号              离线复算
   bash camera_cal.sh pack                       在本机打包
+  bash camera_cal.sh pack --camera --session 旧组名   额外输出相机原点直行对照，支持 --tape 记录编号 实测前移厘米
+status、hand、forward、left、right、plan、replay、report、pack 均可加 --camera。
+--camera 默认组 camera1，直行和转向请使用新组。旧组仅离线复算，未更改原记录和汇总坐标系。
+相机原点不能推算车体中心、轮距和履带增益。转向时相机可以绕车体走弧线。
 档位 1000、1500、2000、2500。单趟和报告支持 --session floor1，report/pack 可加 --track-cm 履带中心距厘米。
 HELP
         exit 0 ;;

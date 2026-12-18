@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import re
 import signal
@@ -10,7 +11,7 @@ from tempfile import NamedTemporaryFile
 import time
 
 from . import calibration, ch11, fixed_speed
-from .camera_measure import Mount, estimate, require
+from .camera_measure import CameraOrigin, Mount, estimate, position_sensitivity, require
 from .camera_stream import live
 
 
@@ -55,8 +56,12 @@ def config(root, args):
 def show(row):
     print(f"VIO 转角 {row['vio_deg']:+.2f}°，陀螺积分 {row['gyro_deg']:+.2f}°，"
           f"差 {row['disagreement_deg']:.2f}°。左正右负。")
-    print(f"车体中心前移 {row['center_dx_cm']:+.2f} cm，左移 {row['center_dy_cm']:+.2f} cm，"
+    camera = 'camera_dx_cm' in row
+    label, key = ('相机 camera_link', 'camera') if camera else ('车体中心', 'center')
+    print(f"VIO 估计{label}前移 {row[key+'_dx_cm']:+.2f} cm，左移 {row[key+'_dy_cm']:+.2f} cm，"
           f"静止散布 {row['static_noise_cm']:.2f} cm。")
+    if 'camera_excursion_cm' in row:
+        print(f"相机最大偏移 {row['camera_excursion_cm']:.2f} cm。转向时相机可走弧线，仅测角，无法判断车体中心是否移动。")
     if 'run_ms' in row:
         rates = calibration.rates(row)
         if row['kind'] == 'forward':
@@ -109,10 +114,48 @@ def check_group(trials, mount=None):
         require(r['mount'] == expected, '安装参数已改变，使用 --session floor2 等新组名')
 
 
-def replay(row):
-    result = estimate(**row['trace'], mount=Mount(**row['mount']), kind=row['kind'])
-    show({**row, **result})
+def replay(row, camera=False):
+    mount = CameraOrigin() if camera or calibration.camera_origin(row) else Mount(**row['mount'])
+    result = estimate(**row['trace'], mount=mount, kind=row['kind'])
+    show({**row, **result, 'mount': mount.settings()})
     print('按原始时标重新计算，未改记录。停车余移仅显示相机测量值。')
+
+
+def review(folder, trials, tape):
+    """Compare stored forward trials in the camera's initial horizontal axes."""
+    forward = [r for r in trials if r['kind'] == 'forward']
+    if tape:
+        require(any(r['id'] == tape[0] for r in forward), '卷尺编号必须对应本组已保存的直行记录')
+        measured = calibration.value(tape[1], .001, 5000)
+    if not forward:
+        return False
+    rows = []
+    for row in forward:
+        trace, ident = row['trace'], row['id']
+        # Offline comparison only. Keep even off-axis displacements visible.
+        result = estimate(**trace, mount=CameraOrigin(), kind='hand')
+        x, y = result['camera_dx_cm'], result['camera_dy_cm']
+        sec = row['run_ms']/1000
+        data = dict(id=ident, speed=row['speed'], run_ms=row['run_ms'],
+                    camera_x_cm=x, camera_y_cm=y, camera_xy_cm=math.hypot(x, y),
+                    camera_v_mps=x/100/sec, yaw_deg=result['vio_deg'],
+                    peak_yaw_deg=result['peak_yaw_deg'])
+        print(f"{ident}  相机前移 {x:+.2f} cm，左移 {y:+.2f} cm，水平合位移 {data['camera_xy_cm']:.2f} cm，"
+              f"最大航向变化 {result['peak_yaw_deg']:.2f}°")
+        if not calibration.camera_origin(row):
+            bound = position_sensitivity(trace['poses'], trace['imu'], trace['start'], row['resolved_rpy_deg'])
+            data.update(body_x_cm=row['x_cm'], body_y_cm=row['y_cm'], xyz_bound_cm_per_cm=bound)
+            print(f"  原车体估计前移 {row['x_cm']:+.2f} cm，左移 {row['y_cm']:+.2f} cm。"
+                  f"固定安装角，若 XYZ 合误差 ≤ 5 cm，水平位移误差上界约 {5*bound:.3f} cm。")
+        if tape and ident == tape[0]:
+            data.update(tape_forward_cm=measured, tape_v_mps=measured/100/sec)
+            print(f"  同趟卷尺前移 {measured:.2f} cm，等效速度 {data['tape_v_mps']:.4f} m/s。")
+        rows.append(data)
+    calibration.write_csv(folder/'camera-review.csv',
+                          'id speed run_ms camera_x_cm camera_y_cm camera_xy_cm camera_v_mps yaw_deg '
+                          'peak_yaw_deg body_x_cm body_y_cm xyz_bound_cm_per_cm tape_forward_cm tape_v_mps', rows)
+    print('已写 camera-review.csv。仅对照，无自动纠偏。原组的汇总仍使用采集时的原点。')
+    return True
 
 
 def arguments(argv):
@@ -125,20 +168,26 @@ def arguments(argv):
     g = p.add_mutually_exclusive_group()
     g.add_argument('--rpy-deg', type=float, nargs=3)
     g.add_argument('--yaw-deg', type=float, default=0.)
-    for name in ('status', 'hand'):
-        command(name)
-    for name in (*ch11.CAL, 'plan', 'report', 'pack', 'replay', 'brake'):
+    for name in ('status', 'hand', *ch11.CAL, 'plan', 'report', 'pack', 'replay', 'brake'):
         p = command(name)
-        p.add_argument('--session', default='floor1')
+        if name != 'brake':
+            p.add_argument('--camera', action='store_true', help='以 camera_link 为原点，无需量安装位置')
+        if name not in ('status', 'hand'):
+            p.add_argument('--session')
         if name in ch11.CAL:
             p.add_argument('speed', type=int, choices=ch11.AMOUNTS)
         if name in ('report', 'pack'):
             p.add_argument('--track-cm', type=float)
+            p.add_argument('--tape', nargs=2, metavar=('ID', 'CM'))
         if name in ('replay', 'brake'):
             p.add_argument('id')
         if name == 'brake':
             p.add_argument('cm', type=float)
     args = parser.parse_args(argv)
+    if hasattr(args, 'session') and args.session is None:
+        args.session = 'camera1' if getattr(args, 'camera', False) else 'floor1'
+    if getattr(args, 'tape', None) and not args.camera:
+        parser.error('--tape 用于 --camera 离线对照')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,39}', getattr(args, 'session', 'floor1')):
         parser.error('请使用字母或数字开头的简短组名')
     return args
@@ -151,7 +200,7 @@ def main(argv=None):
     if op == 'mount':
         return config(root, args)
     if op in ('status', 'hand'):
-        with live(read_mount(root)) as feed:
+        with live(CameraOrigin() if args.camera else read_mount(root)) as feed:
             if op == 'hand':
                 hand(feed)
             else:
@@ -161,22 +210,28 @@ def main(argv=None):
     trials = calibration.load(folder)
     check_group(trials)
     if op == 'plan':
+        if args.camera:
+            check_group(trials, CameraOrigin())
         return calibration.show(calibration.summarize(trials))
     if op == 'replay':
         selected = [r for r in trials if r['id'] == args.id]
         require(len(selected) == 1, '请从 trials.csv 选择有效编号')
-        return replay(selected[0])
+        return replay(selected[0], args.camera)
     if op == 'brake':
         calibration.add_stop(folder, args.id, args.cm)
         return calibration.report(folder)
     if op in ('report', 'pack'):
         if args.track_cm is not None:
+            require(not args.camera, '相机原点不推算履带系数，请移除 --track-cm')
             calibration.value(args.track_cm, .1, 500)
-        return calibration.report(folder, args.track_cm, pack=(op == 'pack'))
+        compared = args.camera and review(folder, trials, args.tape)
+        return calibration.report(folder, args.track_cm, pack=(op == 'pack'), include_camera_review=compared)
 
     require(op in ch11.CAL and sys.stdin.isatty(), '实测需要现场交互终端')
-    mount = read_mount(root)
+    mount = CameraOrigin() if args.camera else read_mount(root)
     check_group(trials, mount)
+    if args.camera:
+        print('测量原点 camera_link，使用起始相机朝向。相机位移不代表车体中心位移。')
     folder.mkdir(exist_ok=True, parents=True)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, ch11.interrupted)

@@ -1,8 +1,15 @@
 """Synthetic D435i traces in OpenVINS optical coordinates. No ROS or hardware."""
+import contextlib
+import csv
+import io
+import json
 import math
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -10,7 +17,8 @@ from scipy.spatial.transform import Rotation
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from land_air_ground.camera_measure import Mount, estimate, stationary
+from land_air_ground.camera_measure import CameraOrigin, Mount, estimate, position_sensitivity, stationary
+from land_air_ground import calibration, camera_cal as cli
 
 
 XYZ = [20., -6., 24.]
@@ -49,6 +57,89 @@ def measure(poses, imu, kind='forward', mount=MOUNT, window=.04):
 
 
 class CameraMeasureTest(unittest.TestCase):
+    def test_offline_pack_camera_comparison_and_frame_isolation(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(Path, 'home', return_value=Path(root)), \
+                patch.object(cli.CameraClient, 'open', side_effect=AssertionError), \
+                patch.object(cli, 'live', side_effect=AssertionError), contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(root)/'land-air-camera'/'legacy'
+            folder.mkdir(parents=True)
+            p, i = trace(.04, x=9.51, y=2.78)
+            ident = '20261218-180743-214418'
+            row = dict(schema=calibration.SCHEMA, source=cli.SOURCE, id=ident, speed=1000,
+                       kind='forward', run_ms=3008, cue_window_ms=40., mount=MOUNT.settings(),
+                       trace=dict(poses=p.tolist(), imu=i.tolist(), start=2., cue=5.02, window=.04))
+            calibration.save(folder, dict(row, **measure(p, i)))
+            raw = (folder/f'trial-{ident}.json').read_bytes()
+            args = ['pack', '--camera', '--session', 'legacy']
+            for n, d in [('unknown', '12.5'), (ident, 'nan'), (ident, '-1')]:
+                with self.assertRaises(ValueError):
+                    cli.main(args+['--tape', n, d])
+            cli.main(args+['--tape', ident, '12.5'])
+            with ZipFile(folder.parent/'legacy-review.zip') as z:
+                self.assertEqual(z.read(f'trial-{ident}.json'), raw)
+                lines = z.read('camera-review.csv').decode('utf-8-sig').splitlines()
+                item, = csv.DictReader(lines)
+                self.assertAlmostEqual(float(item['tape_v_mps']), .125/3.008)
+                self.assertAlmostEqual(float(item['body_x_cm']), 9.51)
+                self.assertAlmostEqual(float(item['camera_x_cm']), measure(p, i, mount=CameraOrigin())['x_cm'])
+                self.assertLess(float(item['xyz_bound_cm_per_cm']), .002)
+            cli.main(args)
+            with ZipFile(folder.parent/'legacy-review.zip') as z:
+                item, = csv.DictReader(z.read('camera-review.csv').decode('utf-8-sig').splitlines())
+                self.assertEqual(item['tape_forward_cm'], '')
+            self.assertEqual((folder/f'trial-{ident}.json').read_bytes(), raw)
+            with self.assertRaises(ValueError):
+                cli.check_group(calibration.load(folder), CameraOrigin())
+            cli.main(['replay', ident, '--camera', '--session', 'legacy'])
+            alt = folder.parent/'camera1'
+            alt.mkdir()
+            cam = dict(row, mount=CameraOrigin().settings(), **measure(p, i, mount=CameraOrigin()))
+            calibration.save(alt, cam)
+            with self.assertRaises(ValueError):
+                cli.main(['report', '--session', 'camera1', '--track-cm', '30'])
+            cli.main(['pack', '--camera'])
+            cli.main(['replay', ident, '--session', 'camera1'])
+            report = json.loads((alt/'calibration.json').read_text(encoding='utf8'))
+            self.assertEqual(report['origin'], 'camera_link')
+            self.assertFalse(report['calibrated'])
+            self.assertNotIn('correction_rad_s', report['observations'][0])
+            self.assertNotIn('model_k_left', calibration.rates(cam, 30))
+            with self.assertRaises(ValueError):
+                calibration.summarize([cam, *calibration.load(folder)])
+
+    def test_camera_forward_is_independent_of_mount_translation(self):
+        p, i = trace(x=12.5)
+        r = measure(p, i, mount=CameraOrigin())
+        a = math.radians(RPY[2])
+        self.assertAlmostEqual(r['camera_dx_cm'], 12.5*math.cos(a))
+        self.assertAlmostEqual(r['camera_dy_cm'], -12.5*math.sin(a))
+        self.assertNotIn('center_dx_cm', r)
+        self.assertAlmostEqual(position_sensitivity(p, i, 2., RPY), 0.)
+        with self.assertRaisesRegex(ValueError, '位置跳变'):
+            p[110, 1] += .2
+            measure(p, i, mount=CameraOrigin())
+
+    def test_offset_camera_rotates_on_an_arc(self):
+        p, i = trace(90.)
+        r = measure(p, i, 'left', CameraOrigin())
+        self.assertAlmostEqual(r['angle_deg'], 90.)
+        self.assertAlmostEqual(r['camera_excursion_cm'], math.hypot(*XYZ[:2])*math.sqrt(2))
+        self.assertNotIn('center_dy_cm', r)
+        self.assertAlmostEqual(measure(p, i, 'left')['center_dy_cm'], 0.)
+
+    def test_xyz_error_bound_includes_pitch_and_roll(self):
+        p, i = trace(.04, x=9.51, y=2.78)
+        u = np.clip((p[:, 0]-2.)/3., 0., 1.)
+        roll = Rotation.from_euler('xy', np.column_stack((1.2*u, -.8*u)), degrees=True)
+        p[:, 4:8] = (roll*Rotation.from_quat(p[:, 4:8])).as_quat()
+        effect = position_sensitivity(p, i, 2., RPY)
+        self.assertGreater(effect, .01)
+        r = measure(p, i)
+        for offset in ([0, 0, 5], [3, -4, 0], [-3, 0, 4]):
+            shifted = Mount(np.add(XYZ, offset).tolist(), yaw_deg=RPY[2])
+            q = measure(p, i, mount=shifted)
+            self.assertLessEqual(math.hypot(q['x_cm']-r['x_cm'], q['y_cm']-r['y_cm']), effect*5+1e-8)
+
     def test_auto_level_and_unwrapped_turns(self):
         for deg, initial in [(92., 176.), (-75., -173.), (729., 172.), (-731., -175.)]:
             with self.subTest(deg=deg):

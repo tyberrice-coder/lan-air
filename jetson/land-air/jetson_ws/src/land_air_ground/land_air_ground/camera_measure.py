@@ -32,6 +32,16 @@ class Mount:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class CameraOrigin:
+    """Ground projection of camera_link. No vehicle installation measurement."""
+    rpy_deg = None
+    yaw_deg = 0.
+
+    def settings(self):
+        return {'origin': 'camera_link'}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -69,10 +79,16 @@ def level(p, i, mount):
     return rpy, up, bias
 
 
+def base_rotation(rot, rpy):
+    return rot * IMU_R_LINK * Rotation.from_euler('xyz', rpy, degrees=True).inv()
+
+
 def base_track(p, mount, rpy):
     rot = Rotation.from_quat(p[:, 4:8])
-    base = rot * IMU_R_LINK * Rotation.from_euler('xyz', rpy, degrees=True).inv()
-    xyz = p[:, 1:4] + rot.apply(IMU_T_LINK) - base.apply(np.array(mount.xyz_cm)/100)
+    base = base_rotation(rot, rpy)
+    xyz = p[:, 1:4] + rot.apply(IMU_T_LINK)
+    if not isinstance(mount, CameraOrigin):
+        xyz -= base.apply(np.array(mount.xyz_cm)/100)
     mats = base.as_matrix()
     require(np.min(mats[:, 2, 2]) >= math.cos(math.radians(12)), '机体倾斜或安装参数异常')
     yaw = np.unwrap(np.arctan2(mats[:, 1, 0], mats[:, 0, 0]))
@@ -82,6 +98,26 @@ def base_track(p, mount, rpy):
     require(np.all(np.abs(np.diff(yaw)) <= .04 + 3.5*dt), '航向跳变')
     require(np.ptp(xyz[:, 2]) < .05, '高度漂移或场地不平')
     return xyz, yaw
+
+
+def position_sensitivity(poses, imu, start, rpy):
+    """Worst-case horizontal error per cm of constant XYZ error, with angles fixed.
+
+    Use the same windows and coordinate-wise medians as estimate. A constant
+    rotation matrix term cancels between the windows. Bound the residual in
+    each axis before the first median and after rotating for the final median.
+    """
+    p = np.asarray(poses, dtype=float)
+    t = p[:, 0]
+    pre, post = windows(t, start, min(t[-1], imu[-1][0]))
+    mats = base_rotation(Rotation.from_quat(p[:, 4:8]), rpy).as_matrix()
+    yaw = np.median(np.unwrap(np.arctan2(mats[:, 1, 0], mats[:, 0, 0]))[pre])
+    c, s = math.cos(yaw), math.sin(yaw)
+    local = np.array([[c, s], [-s, c]])
+    residual = mats[:, :2] - mats[pre, :2].mean(axis=0)
+    before = np.linalg.norm(residual[pre], axis=2).max(axis=0)
+    after = np.linalg.norm(local @ residual[post], axis=2).max(axis=0)
+    return float(np.linalg.norm(abs(local) @ before + after))
 
 
 def still(t, xyz, yaw, label):
@@ -100,6 +136,10 @@ def stationary(p, i, mount):
     return rpy, up, bias, spread
 
 
+def windows(t, start, end):
+    return (t >= start-1.) & (t <= start-.04), (t >= end-.82) & (t <= end)
+
+
 def estimate(poses, imu, mount, start, cue, window, kind):
     """Use yaw unwrapping, two settled medians and a debiased gyro comparison."""
     p, i = arrays(poses, imu)
@@ -107,11 +147,9 @@ def estimate(poses, imu, mount, start, cue, window, kind):
     require(kind in ('forward', 'left', 'right', 'hand') and
             0 <= window < .35 and start < cue and np.isfinite([start, cue, window]).all(),
             '测量时标无效')
-    pre = (t >= start-1.) & (t <= start-.04)
-    ref = (u >= start-1.) & (u <= start-.04)
     end = min(t[-1], u[-1])
-    post = (t >= end-.82) & (t <= end)
-    after = (u >= end-.82) & (u <= end)
+    pre, post = windows(t, start, end)
+    ref, after = windows(u, start, end)
     require(end >= cue+1.35 and min(np.count_nonzero(post), np.count_nonzero(pre)) >= 7 and
             np.count_nonzero(after) >= 30 and t[pre][-1] >= start-.24 and t[post][-1] >= end-.20,
             '没有覆盖完整的起停窗口')
@@ -136,10 +174,15 @@ def estimate(poses, imu, mount, start, cue, window, kind):
             np.max(np.abs(np.degrees(delta-gyro))) <= max(6., .11*abs(deg)),
             f'角度不一致。VIO {deg:+.2f}°，陀螺积分 {gyro_deg:+.2f}°，放弃本趟')
     noise_cm = float(100*max(noise0, noise1))
+    camera = isinstance(mount, CameraOrigin)
     result = dict(vio_deg=deg, gyro_deg=gyro_deg, disagreement_deg=err,
-                  center_dx_cm=float(x), center_dy_cm=float(y), static_noise_cm=noise_cm,
+                  static_noise_cm=noise_cm, peak_yaw_deg=float(np.max(np.abs(np.degrees(delta)))),
                   resolved_rpy_deg=rpy, gyro_bias_rps=bias.tolist(),
                   pose_count=len(t), imu_count=len(u))
+    if camera:
+        result.update(camera_dx_cm=float(x), camera_dy_cm=float(y))
+    else:
+        result.update(center_dx_cm=float(x), center_dy_cm=float(y))
     if kind == 'forward':
         require(x > max(1., 3*noise_cm) and abs(y) <= max(4., x*.45) and abs(deg) <= 18,
                 '前进量不足、方向错误或偏离过大')
@@ -159,7 +202,11 @@ def estimate(poses, imu, mount, start, cue, window, kind):
     elif kind != 'hand':
         sign = 1 if kind == 'left' else -1
         require(sign*deg >= 3. and sign*gyro_deg > 0, '转角太小或实际转向错误')
-        require(np.max(np.linalg.norm(xy, axis=1)) < 15., '原地转向的中心偏移过大，请检查安装位置和打滑')
+        if camera:
+            # An offset camera traces an arc. Only measure the rotation here.
+            result['camera_excursion_cm'] = float(np.max(np.linalg.norm(xy, axis=1)))
+        else:
+            require(np.max(np.linalg.norm(xy, axis=1)) < 15., '原地转向的中心偏移过大，请检查安装位置和打滑')
         directed = sign*delta
         require(np.max(np.maximum.accumulate(directed)-directed) < math.radians(4), '转向中发生明显反转')
         result['angle_deg'] = abs(deg)

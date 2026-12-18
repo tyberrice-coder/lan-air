@@ -1,10 +1,39 @@
 land-air    D435i 装车后的地面履带标定    Jetson / ROS 2 Humble / CH11-USB5
 
-本工程测的是车体在地面的运动。使用相机内的双目红外和 IMU 做 OpenVINS 定位，深度图检查前方局部视场。
+本工程可选相机原点或车体中心测量地面运动。使用相机内的双目红外和 IMU 做 OpenVINS 定位，深度图检查前方局部视场。
 不启动 OctoMap，不用旧地图、RViz、外部定位或手量转角。也不做相机内参、双目标定或自主导航。
 USB5 每次只执行一趟 3 秒的直行或原地转向。程序不解锁飞控、不发折臂命令，不改原车遥控与飞行功能。
-本次仅更新 Jetson 代码。已运行 CH11-USB5 可以沿用。只有 speed.sh fixed 1000 成功不能证明已有 USB5。
-旧版可以先用相机做 status 和 hand，实车三方向采集要求 board 确认 USB5。升级前另读 CH11-USB5.txt。
+本次仅更新 Jetson 代码。历史数据的复算不用连接相机或飞控。
+有动力测试只使用禁用顶部翻转舵机的 CH11-USB5-NO5。用 bash ch11.sh rc 检查 air_ground_vehicle status，
+确认该行有完整的 CH11-USB5-NO5。仅 board 显示 USB5 不能辨别旧固件。
+
+相机原点模式（无需量到履带中心）
+
+  在地面形态把相机刚性固定，镜头正对车头、横边平行车轴。命令加 --camera 后不读取 mount.json。
+  以 camera_link 为测量点，使用现有 D435i 的相机内部 IMU 外参。起步时相机朝向在水平面的投影为前，
+  左侧为正，静止时自动估计横滚和俯仰。未测量相机相对车头的偏航，若装歪会影响前移和左移的分解。
+  这只改变标定参考点，不能消除 VIO 漂移，也不改变导航时的车体外形、避障余量或坐标原点。
+
+  先离线复核已保存的直行组。下方旧组名、记录编号和厘米数均替换为同一趟实际数据。
+
+    bash camera_cal.sh pack --camera --session 旧组名 --tape 记录编号 实测前移厘米
+    bash camera_cal.sh replay 记录编号 --camera --session 旧组名
+
+  没量过就省略整个 --tape 参数。pack 和 report 的 --camera 另外生成 camera-review.csv，pack 会将它
+  放入本次复核包。卷尺读数只用于本次导出，再次生成须指定同一条 --tape。量同一固定标记沿起始前向
+  的位移，不量斜线。车头标记与 camera_link 位置有差异，发生转动时两者的位移可能不同。
+  原始 trial JSON 不变。原组的 summary.csv 和 trials.csv 保持原参考点。camera-review.csv 列出每趟
+  相机前移、左移、水平合位移、最大航向变化和同趟卷尺对照，未量的值留空。旧组还给出车体坐标估计，
+  以及在安装角和位姿不变时每 1 cm 安装位置合误差引起的水平位移误差上界 xyz_bound_cm_per_cm。
+  终端以 5 cm 为假设演示。此上界不包括安装角误差、相机松动和 VIO 定位误差。
+
+  新采集先按下文第二节启动 sensors。终端 B 使用 bash camera_cal.sh status --camera，
+  手动检查用 bash camera_cal.sh hand --camera。相机模式跳过第一节的 mount，其余保护步骤照常执行。
+  直行和转向的单趟命令加 --camera --session camera1。每次只执行一个动作并现场确认。
+  已有车体中心记录的组禁止混入相机原点记录。查看计划用 bash camera_cal.sh plan --session camera1。
+  相机组的输出带 origin=camera_link。相机转动会走弧线，只估计转角，无法判断车身是否原地转动。
+  转向前需确保整车运动范围清空，目视确认车体未意外平移再保存。相机位移不能用来修正履带增益。
+  对照结果有明显差异时，暂停动力标定和升档。先复核位置估计和安装朝向，不按单趟比例修正里程计。
 
 一、先不接飞控，检查安装
 
@@ -66,7 +95,7 @@ USB5 每次只执行一趟 3 秒的直行或原地转向。程序不解锁飞控
     bash ch11.sh board
     bash ch11.sh tracks
 
-  确认 CH11-USB5、遥控有效、原版已处理遥控帧、Jetson禁止=1、飞控未解锁。
+  确认 CH11-USB5-NO5、遥控有效、原版已处理遥控帧、Jetson禁止=1、飞控未解锁。
   两侧模式 1、扭矩使能 1、目标与实速 0。异常先停止排查。无需 enable，禁止普通动作时仍可单趟授权。
   遥控仍有控制能力，切勿推杆。先按 CH11-USB5.txt 架空逐一核验三个方向及停车和遥控交回。
   下列 --bench 也会真实转动履带。一次执行一条，架空时不采集标定数据。
