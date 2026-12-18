@@ -9,6 +9,11 @@ case "${1:-help}" in
         export LAND_SENSORS_ONLY=1
         if [[ "$1" == sensors ]]; then exec bash sensors/handheld.sh start; fi
         exec bash sensors/handheld.sh stop ;;
+    slide)
+        [[ $# == 1 ]] || { echo '用法 bash camera_cal.sh slide' >&2; exit 2; }
+        source /opt/ros/humble/setup.bash
+        export PYTHONPATH="$PWD/jetson_ws/src/land_air_ground${PYTHONPATH:+:$PYTHONPATH}"
+        exec /usr/bin/python3 -B -m land_air_ground.camera_slide ;;
     status|hand|forward|left|right)
         source /opt/ros/humble/setup.bash ;;
     help|-h|--help)
@@ -19,6 +24,7 @@ case "${1:-help}" in
   bash camera_cal.sh mount --xyz-cm X Y Z       填实际安装位置，车体前左上为正
   bash camera_cal.sh status                     只读感知检查
   bash camera_cal.sh status --camera            使用相机原点，无需安装位置
+  bash camera_cal.sh slide                      无动力直线复核，记录卷尺、VIO、深度和话题频率，不开飞控串口
   bash camera_cal.sh hand                       隔离驱动后手动左转检查，不开飞控串口
   bash camera_cal.sh plan                       查看测量进度
   bash camera_cal.sh forward 1000               真实单趟，确认 RUN3 后行驶 3 秒

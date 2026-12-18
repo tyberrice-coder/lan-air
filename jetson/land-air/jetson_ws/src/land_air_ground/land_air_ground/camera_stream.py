@@ -207,7 +207,7 @@ class Feed:
 
 
 @contextmanager
-def live(mount):
+def live(mount, *, feed_factory=Feed):
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
@@ -215,7 +215,7 @@ def live(mount):
     from sensor_msgs.msg import Image, Imu
     from geometry_msgs.msg import PoseWithCovarianceStamped
 
-    feed, done = Feed(mount), Event()
+    feed, done = feed_factory(mount), Event()
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node('camera_calibration', start_parameter_services=False)
     executor = SingleThreadedExecutor()

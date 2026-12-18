@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import numpy as np
@@ -18,7 +19,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from land_air_ground.camera_measure import CameraOrigin, Mount, estimate, position_sensitivity, stationary
-from land_air_ground import calibration, camera_cal as cli
+from land_air_ground import calibration, camera_cal as cli, camera_slide
 
 
 XYZ = [20., -6., 24.]
@@ -57,6 +58,35 @@ def measure(poses, imu, kind='forward', mount=MOUNT, window=.04):
 
 
 class CameraMeasureTest(unittest.TestCase):
+    def test_camera_only_slide_keeps_independent_measurements(self):
+        p, i = trace(x=24., y=4., rpy=[0., 0., 0.])
+        tr = dict(poses=p[::2].tolist(), imu=i.tolist(), start=2., cue=5., window=0.)
+        extra = dict(left=p[:, :1].tolist(), right=p[:, :1].tolist(),
+                     depth=[[float(t)]+[150.-30.*np.clip((t-2.)/3., 0., 1.)]*9 for t in p[:, 0]])
+        result = camera_slide.analyze(tr, extra, 29.)
+        self.assertAlmostEqual(result['tape_forward_cm'], 29.)
+        self.assertAlmostEqual(result['depth']['axial_cm'], 30.)
+        self.assertAlmostEqual(result['vio']['camera_dx_cm'], 24.)
+        self.assertAlmostEqual(result['vio']['camera_dy_cm'], 4.)
+        for key, hz in [('left', 30.), ('pose', 15.), ('imu', 200.)]:
+            self.assertAlmostEqual(result['timing'][key]['hz'], hz)
+        for bad in [0., -1., float('nan')]:
+            with self.assertRaises(ValueError):
+                camera_slide.analyze(tr, extra, bad)
+        for frame in extra['depth']:
+            frame[2] = None
+        self.assertIn('issue', camera_slide.analyze(tr, extra, 29.)['depth'])
+        self.assertIn('issue', camera_slide.depth_check(extra['depth'][:20], 2., 7.))
+
+    def test_slide_units_and_surface_mismatch(self):
+        for dtype, encoding, val in [('<u2', '16UC1', 1500), ('<f4', '32FC1', 1.5)]:
+            arr = np.full((120, 180), val, dtype=dtype)
+            msg = SimpleNamespace(encoding=encoding, height=120, width=180, step=arr.strides[0],
+                                  is_bigendian=False, data=memoryview(arr).cast('B'))
+            self.assertEqual(camera_slide.tiles(msg), [150.]*9)
+        d = [[t]+[150.]*9 if t < 2. else [t]+[120.]*8+[124.] for t in np.arange(0., 7., .05)]
+        self.assertIn('issue', camera_slide.depth_check(d, 2., 7.))
+
     def test_offline_pack_camera_comparison_and_frame_isolation(self):
         with tempfile.TemporaryDirectory() as root, patch.object(Path, 'home', return_value=Path(root)), \
                 patch.object(cli.CameraClient, 'open', side_effect=AssertionError), \
