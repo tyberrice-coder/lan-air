@@ -32,6 +32,46 @@ class CameraCheckTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 central_depth(msg)
 
+    def test_received_depth_can_fail_without_a_dropout(self):
+        clock = 123.
+        f = Feed(None)
+        f.off = 0.
+        f.last.update(pose=clock, imu=clock, stereo=clock)
+        stamp = SimpleNamespace(sec=123, nanosec=0)
+        header = SimpleNamespace(stamp=stamp, frame_id='camera_depth_optical_frame')
+        z = np.full((100, 100), 300, dtype='<u2')
+        msg = SimpleNamespace(encoding='16UC1', height=100, width=100, step=200, header=header,
+                              data=memoryview(z).cast('B'), is_bigendian=False)
+        node = SimpleNamespace(count_publishers=lambda topic: 1)
+        with patch('time.monotonic', return_value=clock), patch('time.time', return_value=clock):
+            with self.assertRaisesRegex(ValueError, 'depth 未收到消息'):
+                f.check()
+            f.sample('depth', msg)
+            self.assertIn('收到=1 通过=0', f.diagnostics(node))
+            with self.assertRaisesRegex(ValueError, '不足 45 cm'):
+                f.check()
+            self.assertNotIn('depth', f.last)
+            z.fill(0)
+            f.sample('depth', msg)
+            with self.assertRaisesRegex(ValueError, '有效深度 0.0%'):
+                f.check()
+            z.fill(1500)
+            stamp.sec = 122
+            f.sample('depth', msg)
+            with self.assertRaisesRegex(ValueError, '时间戳过期'):
+                f.check()
+            stamp.sec = 123
+            header.frame_id = 'unexpected_frame'
+            f.sample('depth', msg)
+            with self.assertRaisesRegex(ValueError, 'unexpected_frame'):
+                f.check()
+            header.frame_id = 'camera_depth_optical_frame'
+            f.sample('depth', msg)
+            self.assertNotIn('depth', f.bad)
+            self.assertIn('收到=5 通过=1', f.diagnostics(node))
+            self.assertEqual(f.last['depth'], clock)
+            self.assertIn('已断流', f.missing('depth', clock+1.))
+
     def test_failure_latches_during_trial(self):
         for missing in AGES:
             f = Feed(Mount([5, 0, 10]))

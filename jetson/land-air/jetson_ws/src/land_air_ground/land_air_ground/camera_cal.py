@@ -198,4 +198,6 @@ if __name__ == '__main__':
         main()
     except (OSError, ValueError, EOFError, RuntimeError, ImportError, KeyError, TypeError,
             KeyboardInterrupt) as exc:
+        if sys.argv[1:2] == ['status']:
+            sys.exit(f'只读检查未通过。{exc} 未打开飞控串口。')
         sys.exit(f'标定中止。{exc} 若有驱动，核实已停，未停立即独立断电。')

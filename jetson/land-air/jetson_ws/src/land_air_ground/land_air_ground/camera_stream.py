@@ -1,7 +1,8 @@
 """Live D435i + OpenVINS monitor. The ROS executor never writes to the USB port."""
-from collections import deque
+from collections import Counter, deque
 from contextlib import contextmanager
 import math
+import os
 from threading import Event, RLock, Thread
 import time
 
@@ -28,8 +29,10 @@ def central_depth(msg):
     if msg.encoding == '16UC1':
         z *= .001
     valid = np.isfinite(z) & (z > 0)
-    require(valid.mean() >= .45, '中央有效深度不足，请检查光照、反光和视场')
-    require((z[valid] < .45).mean() < .03, '中央视场存在过近深度，请清场')
+    coverage = valid.mean()
+    require(coverage >= .45, f'中央有效深度 {coverage:.1%}，要求至少 45%，检查遮挡、光照和反光')
+    near = (z[valid] < .45).mean()
+    require(near < .03, f'中央有效点中不足 45 cm 的占 {near:.1%}，要求低于 3%，检查近物、机臂和地面')
     return float(np.median(z[valid]))
 
 
@@ -40,6 +43,9 @@ class Feed:
         self.lock = RLock()
         self.p, self.i = deque(maxlen=2400), deque(maxlen=10000)
         self.last, self.pair = {}, {}
+        self.rx, self.ok = Counter(), Counter()
+        self.received, self.lag, self.bad = {}, {}, {}
+        self.depth_format = ''
         self.depth = None
         self.active = False
         self.failure = self.last_error = ''
@@ -53,13 +59,21 @@ class Feed:
             self.last_error = message
 
     def sample(self, key, msg):
+        now = time.monotonic()
+        with self.lock:
+            self.rx[key] += 1
+            self.received[key] = now
         try:
             stamp = msg.header.stamp
             t = stamp.sec + stamp.nanosec * 1e-9 + self.off
-            now = time.monotonic()
-            require(msg.header.frame_id == TOPICS[key][1], key+' 坐标系错误 '+msg.header.frame_id)
-            require(-.03 <= now-t < AGES.get(key, .4), key+' 时间戳过期或超前')
-            require(t > self.last.get(key, -math.inf), key+' 时间戳重复或倒退')
+            with self.lock:
+                self.lag[key] = now-t
+                if key == 'depth':
+                    self.depth_format = f'{msg.width}x{msg.height} {msg.encoding} {msg.header.frame_id}'
+            require(msg.header.frame_id == TOPICS[key][1],
+                    f'坐标系 {msg.header.frame_id!r}，预期 {TOPICS[key][1]}')
+            require(-.03 <= now-t < AGES.get(key, .4), f'时间戳过期或超前，延迟 {(now-t)*1000:+.0f} ms')
+            require(t > self.last.get(key, -math.inf), '时间戳重复或倒退')
             row = None
             stereo = None
             if key == 'pose':
@@ -94,8 +108,52 @@ class Feed:
                 if stereo is not None:
                     self.last['stereo'] = stereo
                 self.last[key] = t
+                self.ok[key] += 1
+                self.bad.pop(key, None)
         except Exception as e:
-            self.reject(key+' '+str(e))
+            with self.lock:
+                self.bad[key] = key+' '+str(e)
+                self.reject(self.bad[key])
+
+    def missing(self, key, now):
+        if key == 'stereo':
+            for eye in ('left', 'right'):
+                if now-self.last.get(eye, -math.inf) > AGES['stereo']:
+                    return 'stereo '+self.missing(eye, now)
+            return 'stereo 双目匹配过期或缺失，请检查纹理和同步'
+        if key not in self.received:
+            return f'{key} 未收到消息，请检查 {TOPICS[key][0]}'
+        if now-self.received[key] > AGES.get(key, .50):
+            return f'{key} 已断流，距上次收到消息 {now-self.received[key]:.2f} 秒'
+        return self.bad.get(key, f'{key} 无新鲜有效帧，请检查 {TOPICS[key][0]}')
+
+    def diagnostics(self, node):
+        """Inspect the ROS graph outside the motion loop. Do not retain depth images."""
+        pubs = {key: node.count_publishers(topic) for key, (topic, _) in TOPICS.items()}
+        lines = [f"感知诊断  ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}  "
+                 f"ROS_LOCALHOST_ONLY={os.environ.get('ROS_LOCALHOST_ONLY', '0')}"]
+        with self.lock:
+            now = time.monotonic()
+            for key, count in pubs.items():
+                line = f'{key:5} 发布端={count} 收到={self.rx[key]} 通过={self.ok[key]}'
+                if key in self.received:
+                    line += f' 距上帧={(now-self.received[key])*1000:.0f}ms'
+                    if key in self.lag:
+                        line += f' 入站延迟={self.lag[key]*1000:+.0f}ms'
+                lines.append(line)
+                if key in self.bad:
+                    lines.append('  '+self.bad[key])
+            if self.depth_format:
+                lines.append('深度帧 '+self.depth_format)
+            if self.depth is not None:
+                lines.append(f'上次通过的中央深度中位 {self.depth:.2f} m')
+            if 'stereo' in self.last:
+                lines.append(f"距上次双目匹配成功 {now-self.last['stereo']:.2f} 秒")
+        if not pubs['depth']:
+            other = [topic for topic, types in node.get_topic_names_and_types()
+                     if 'depth' in topic and 'sensor_msgs/msg/Image' in types and node.count_publishers(topic)]
+            lines.append('深度发布话题 '+(' '.join(other) if other else '未发现'))
+        return '\n'.join(lines)
 
     def check(self):
         with self.lock:
@@ -106,7 +164,7 @@ class Feed:
                 raise ValueError('系统时钟跳变，请同步后重启相机和标定程序')
             for key, age in AGES.items():
                 if now-self.last.get(key, -math.inf) > age:
-                    self.reject(key+' 数据过期或缺失，请检查 '+TOPICS.get(key, ('双目纹理和同步',))[0])
+                    self.reject(self.missing(key, now))
                     raise ValueError(self.last_error)
             if now-self.good_since < 1.05:
                 raise ValueError(self.last_error or '等待连续有效数据')
@@ -178,7 +236,11 @@ def live(mount):
             node.create_subscription(cls, topic, callback(key), qos_profile_sensor_data)
         worker.start()
         print('保持静止，检查 OpenVINS、IMU、双目和深度。', flush=True)
-        print(feed.wait_ready(), flush=True)
+        try:
+            print(feed.wait_ready(), flush=True)
+        except ValueError:
+            print(feed.diagnostics(node), flush=True)
+            raise
         yield feed
     finally:
         done.set()
