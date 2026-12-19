@@ -1,0 +1,7 @@
+/home/admin/d435i_vio_runs/run-axwlfc2n/review40.yaml:calib_cam_intrinsics: false
+/home/admin/d435i_vio_runs/run-axwlfc2n/review40.yaml:calib_imu_intrinsics: false # if imu intrinsics should be calibrated (rotation and skew-scale matrix)
+/home/admin/d435i_vio_runs/run-axwlfc2n/review40.yaml:relative_config_imucam: "cameras.yaml"
+/home/admin/d435i_vio_runs/run-axwlfc2n/cameras.yaml:  intrinsics: [422.1611328125, 422.1611328125, 425.78704833984375, 238.7129669189453]
+/home/admin/d435i_vio_runs/run-axwlfc2n/cameras.yaml:  resolution: [848, 480]
+/home/admin/d435i_vio_runs/run-axwlfc2n/cameras.yaml:  intrinsics: [422.1611328125, 422.1611328125, 425.78704833984375, 238.7129669189453]
+/home/admin/d435i_vio_runs/run-axwlfc2n/cameras.yaml:  resolution: [848, 480]
